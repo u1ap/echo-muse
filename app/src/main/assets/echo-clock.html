@@ -1,0 +1,134 @@
+<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=960"><title>Echo Clock</title>
+<style>
+*{box-sizing:border-box;margin:0}body{background:#0B1020;color:#E8EDF9;
+font-family:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;font-variant-numeric:tabular-nums;width:100vw;height:100vh;overflow:hidden}
+#wrap{height:100%;transition:transform 2s}.page{display:none;height:100%}.page.on{display:flex}
+
+/* page2 */
+.p2l{width:505px;padding:16px 22px;border-right:1px solid #2A3557}
+.cals{display:flex;gap:14px;margin-top:8px}.cals .cal{flex:1;margin:0}
+.cals .cal h3{font-size:17px}.cals .cal table{font-size:16px}
+.p2r{flex:1;padding:8px 20px}
+.bigdate{text-align:center;font-size:30px;font-weight:600}
+.bigclock{text-align:center;font-size:112px;font-weight:700;line-height:1.05;color:#E8EDF9}
+.bigclock small{font-size:52px}
+.era{text-align:center;font-size:19px;color:#9AA8C7}
+.sekki{text-align:center;font-size:20px;color:#F5C97D;margin:4px 0 10px}
+.wx{display:flex;justify-content:space-between;align-items:baseline;padding-right:64px}
+.wx .cond{font-size:40px;font-weight:700}.wx .temp{font-size:52px;color:#F5C97D;font-weight:700}
+.wxsub{font-size:19px;color:#9AA8C7;border-bottom:1px solid #2A3557;padding-bottom:2px}
+.hours{display:flex;justify-content:space-between;margin:14px 0;height:190px;align-items:flex-end}
+.hour{text-align:center;font-size:18px;width:64px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+.hour .hb{width:34px;border-radius:7px 7px 0 0;background:linear-gradient(180deg,#a5f3fc,#38bdf8);margin:5px auto}
+.days{font-size:18px;line-height:1.45;border-top:1px solid #2A3557;padding-top:6px}
+.days .d{display:flex;justify-content:space-between}.days .num{display:inline-block;text-align:right}
+.cal{margin-bottom:16px}.cal h3{text-align:center;font-size:21px;margin-bottom:5px}
+.cal table{width:100%;border-collapse:collapse;text-align:center;font-size:19px}
+.cal td,.cal th{padding:2px 0}.sun{color:#ff7b72}.sat{color:#79b8ff}
+.today{background:#F5C97D;color:#0B1020;border-radius:50%;font-weight:700}
+.src{font-size:14px;color:#9AA8C7}
+.dots{position:fixed;bottom:8px;right:16px;color:#5b657d;font-size:15px}
+</style></head><body><div id="wrap">
+<div class="page on" id="p2"><div class="p2l" id="p2l"></div><div class="p2r" id="p2r"></div></div>
+</div>
+<script>
+// ===== 設定: 場所を変える場合はここ =====
+var LAT=35.681, LON=139.767; // デフォルト（東京）
+// ======================================
+
+function night(){var h=new Date().getHours();
+document.body.className='';}
+setInterval(night,60000);night();
+/* 焼き付き防止: 1分ごとに数pxずらす(v3で消えていたのを復活) */
+var shiftStep=0;
+function pixelShift(){var seq=[[0,0],[3,2],[-3,3],[2,-3],[-2,-2]];
+var t=seq[shiftStep++%seq.length];
+document.getElementById('wrap').style.transform='translate('+t[0]+'px,'+t[1]+'px)';}
+setInterval(pixelShift,60000);
+/* タイムアウト付きfetch: Macスリープ/IP変化時に古い表示のまま固まらない */
+async function fetchT(u,ms){var c=new AbortController();
+var id=setTimeout(function(){c.abort();},ms);
+try{return await fetch(u,{signal:c.signal});}finally{clearTimeout(id);}}
+/* page2 */
+var WCODE={0:'快晴',1:'晴れ',2:'晴れ時々曇り',3:'曇り',45:'霧',48:'霧',51:'霧雨',53:'霧雨',55:'霧雨',
+61:'雨',63:'雨',65:'大雨',66:'みぞれ',67:'みぞれ',71:'雪',73:'雪',75:'大雪',77:'雪',
+80:'にわか雨',81:'にわか雨',82:'豪雨',85:'雪',86:'大雪',95:'雷雨',96:'雷雨',99:'雷雨'};
+var SEKKI=[[1,5,'小寒'],[1,20,'大寒'],[2,4,'立春'],[2,19,'雨水'],[3,6,'啓蟄'],[3,20,'春分'],
+[4,5,'清明'],[4,20,'穀雨'],[5,6,'立夏'],[5,21,'小満'],[6,6,'芒種'],[6,21,'夏至'],
+[7,7,'小暑'],[7,23,'大暑'],[8,8,'立秋'],[8,23,'処暑'],[9,8,'白露'],[9,23,'秋分'],
+[10,8,'寒露'],[10,24,'霜降'],[11,7,'立冬'],[11,22,'小雪'],[12,7,'大雪'],[12,22,'冬至']];
+var YO=['日','月','火','水','木','金','土'];
+var wx=null,wxAt='',wxRetry=null;
+async function fetchWx(){try{
+var u='https://api.open-meteo.com/v1/forecast?latitude='+LAT+'&longitude='+LON+
+'&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability'+
+'&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'+
+'&timezone=Asia%2FTokyo&forecast_days=8';
+wx=await(await fetchT(u,8000)).json();
+if(!wx.current)throw new Error('bad wx');
+var d=new Date();wxAt=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+if(wxRetry){clearTimeout(wxRetry);wxRetry=null;}
+}catch(e){if(!wxRetry)wxRetry=setTimeout(function(){wxRetry=null;fetchWx();},60000);}}
+/* 失敗時は30分待たず1分後に再試行（再試行タイマーは1つだけ） */
+fetchWx();setInterval(fetchWx,1800000);
+function cal(y,m,today){var first=new Date(y,m,1).getDay(),days=new Date(y,m+1,0).getDate();
+var h='<div class="cal"><h3>'+y+'年'+(m+1)+'月</h3><table><tr>'+YO.map(function(w,i){
+return '<th class="'+(i==0?'sun':i==6?'sat':'')+'">'+w+'</th>';}).join('')+'</tr><tr>';
+for(var i=0;i<first;i++)h+='<td></td>';
+for(var d=1;d<=days;d++){var dow=(first+d-1)%7;
+h+='<td class="'+(dow==0?'sun':dow==6?'sat':'')+'">'+
+(today&&d==today?'<span class="today">&nbsp;'+d+'&nbsp;</span>':d)+'</td>';
+if(dow==6&&d<days)h+='</tr><tr>';}
+return h+'</tr></table></div>';}
+var lastRenderKey='';
+function render2(){var d=new Date(),y=d.getFullYear(),m=d.getMonth(),day=d.getDate();
+var hh=String(d.getHours()).padStart(2,'0'),mm=String(d.getMinutes()).padStart(2,'0');
+/* 秒表示はないので、分か天気更新が変わったときだけ全体を描き直す
+   （従来は1秒ごとにカレンダー含め全DOM再構築で、Echoには重かった） */
+var key=y+'-'+m+'-'+day+' '+hh+':'+mm+'|'+wxAt;
+if(key===lastRenderKey)return;
+lastRenderKey=key;
+var cur=null,next=null;
+SEKKI.forEach(function(s){var sd=new Date(y,s[0]-1,s[1]);
+if(sd<=d)cur=s;else if(!next)next={s:s,days:Math.ceil((sd-d)/86400000)};});
+if(!cur)cur=SEKKI[SEKKI.length-1];
+if(!next)next={s:SEKKI[0],days:Math.ceil((new Date(y+1,0,5)-d)/86400000)};
+var h='<div class="bigdate">'+y+'年'+(m+1)+'月'+day+'日（'+YO[d.getDay()]+'）</div>'
++'<div class="bigclock">'+hh+':'+mm+'</div>'
++'<div class="era">令和'+(y-2018)+'年 | 平成'+(y-1988)+'年 | 昭和'+(y-1925)+'年</div>'
++'';
+var nm=m==11?0:m+1,ny=m==11?y+1:y;
+h+='<div class="cals">'+cal(y,m,day)+cal(ny,nm,null)+'</div>';
+var w='';
+if(wx){var c=wx.current,dy=wx.daily;
+w+='<div class="wx"><span class="cond">'+(WCODE[c.weather_code]||'')+'</span>'
++'<span class="temp">'+c.temperature_2m.toFixed(1)+'°C</span></div>'
++'<div class="wxsub">今日　最高'+Math.round(dy.temperature_2m_max[0])+'°C / 最低'
++Math.round(dy.temperature_2m_min[0])+'°C　降水確率'+dy.precipitation_probability_max[0]+'%</div>';
+var idx=wx.hourly.time.findIndex(function(t){return new Date(t)>d;});
+var ts=[];for(var i=0;i<12;i++)ts.push(wx.hourly.temperature_2m[idx+i]);
+var tmin=Math.min.apply(null,ts)-1,tmax=Math.max.apply(null,ts)+1;
+var W=420,H=210,pts=ts.map(function(t,i){return (52+i*(W-72)/11)+','+(H-30-(t-tmin)/(tmax-tmin)*(H-45));}).join(' ');
+w+='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:185px;margin:-14px 0 0">'
++'<polyline points="'+pts+'" fill="none" stroke="#7DA2F5" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>'
++[tmax-1,(tmin+tmax)/2,tmin+1].map(function(v){var y=H-30-(v-tmin)/(tmax-tmin)*(H-45);return '<text x="44" y="'+(y+6)+'" fill="#9AA8C7" font-size="17" text-anchor="end">'+Math.round(v)+'°</text><line x1="50" y1="'+y+'" x2="'+(W-10)+'" y2="'+y+'" stroke="#2A3557" stroke-width="1"/>';}).join('');
+ts.forEach(function(t,i){var x=52+i*(W-72)/11,y=H-30-(t-tmin)/(tmax-tmin)*(H-45);
+w+='<circle cx="'+x+'" cy="'+y+'" r="6" fill="#E8EDF9"/>'
++(i%2==0?'<text x="'+x+'" y="'+(H-6)+'" fill="#9AA8C7" font-size="17" text-anchor="middle">'+new Date(wx.hourly.time[idx+i]).getHours()+'時</text>':'');});
+w+='</svg><div class="days">';
+var his=[],los=[];for(var k=1;k<=6;k++){his.push(Math.round(dy.temperature_2m_max[k]));los.push(Math.round(dy.temperature_2m_min[k]));}
+var hw=Math.max.apply(null,his.map(function(v){return String(v).length;}));
+var lw=Math.max.apply(null,los.map(function(v){return String(v).length;}));
+function pad(v,w){return '<span class="num" style="width:'+w+'ch">'+v+'</span>';}
+for(var j=1;j<=6;j++){var dd=new Date(dy.time[j]);
+w+='<div class="d"><span>'+(dd.getMonth()+1)+'/'+dd.getDate()+'（'+YO[dd.getDay()]+'）　'
++(WCODE[dy.weather_code[j]]||'')+'</span><span>'+pad(his[j-1],hw)+'°C / '
++pad(los[j-1],lw)+'°C　'+pad(dy.precipitation_probability_max[j],3)+'%</span></div>';}
+w+='</div>';}
+document.getElementById('p2l').innerHTML=h;
+document.getElementById('p2r').innerHTML=w
++'<div class="src">'+wxAt+'更新　天気: Open-Meteo</div>';}
+render2();setInterval(render2,1000);
+setInterval(function(){var d=new Date();if(d.getHours()==4&&d.getMinutes()==0)location.reload();},30000);
+</script></body></html>

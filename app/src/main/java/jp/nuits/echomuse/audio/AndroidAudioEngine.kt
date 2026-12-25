@@ -67,6 +67,85 @@ object EarconPlayer {
     fun playReadyChime() = playPcmAsync(readyChimePcm)
     fun playEndChime() = playPcmAsync(endChimePcm)
 
+    // Notification bell for display.notify: repeated two-tone strikes (E6 -> B5)
+    // synthesized on-device, ~15s total, stoppable via stopNotifyBell().
+    private val notifyBellPcm: ByteArray by lazy {
+        val tones = mutableListOf<ToneSpec>()
+        var offsetMs = 0
+        while (offsetMs < 14_000) {
+            tones += ToneSpec(freqHz = 1318.51, durationMs = 700, startOffsetMs = offsetMs, amplitude = 0.52, decayRate = 3.2)
+            tones += ToneSpec(freqHz = 987.77, durationMs = 700, startOffsetMs = offsetMs + 550, amplitude = 0.52, decayRate = 3.2)
+            offsetMs += 1600
+        }
+        synthesize(totalDurationMs = 15_000, tones = tones)
+    }
+
+    private val notifyBellLock = Any()
+    private var notifyBellTrack: AudioTrack? = null
+    private var notifyBellGen = 0L
+
+    fun playNotifyBell() {
+        val gen = synchronized(notifyBellLock) { ++notifyBellGen }
+        Thread {
+            var track: AudioTrack? = null
+            try {
+                val pcm = notifyBellPcm
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                synchronized(notifyBellLock) {
+                    if (gen != notifyBellGen) {
+                        track.release()
+                        return@Thread
+                    }
+                    notifyBellTrack?.let { old ->
+                        try { old.stop() } catch (_: Exception) {}
+                        try { old.release() } catch (_: Exception) {}
+                    }
+                    notifyBellTrack = track
+                }
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                val durationMs = (pcm.size / 2L) * 1000L / SAMPLE_RATE
+                Thread.sleep(durationMs + 90L)
+            } catch (_: Exception) {
+            } finally {
+                synchronized(notifyBellLock) {
+                    if (notifyBellTrack === track) notifyBellTrack = null
+                }
+                try { track?.stop() } catch (_: Exception) {}
+                try { track?.release() } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true; name = "echomuse-notify-bell" }.start()
+    }
+
+    fun stopNotifyBell() {
+        synchronized(notifyBellLock) {
+            notifyBellGen++
+            notifyBellTrack?.let { track ->
+                try { track.pause() } catch (_: Exception) {}
+                try { track.flush() } catch (_: Exception) {}
+                try { track.stop() } catch (_: Exception) {}
+                try { track.release() } catch (_: Exception) {}
+            }
+            notifyBellTrack = null
+        }
+    }
+
     private fun synthesize(totalDurationMs: Int, tones: List<ToneSpec>): ByteArray {
         val totalSamples = (SAMPLE_RATE * totalDurationMs) / 1000
         val mix = DoubleArray(totalSamples)

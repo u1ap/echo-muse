@@ -7,9 +7,14 @@ import jp.nuits.muse.protocol.LinkSession
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+<<<<<<< ours
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+=======
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+>>>>>>> theirs
 import org.junit.Test
 import java.io.Closeable
 
@@ -91,6 +96,7 @@ class DeviceControlsTest {
         }
     }
 
+<<<<<<< ours
     @Test fun rejectsLegacyDeviceHealthCommandName() {
         val failure = expectFailure { EchoMuseRuntime.executeDeviceCommand("device.health", JSONObject()) }
         assertEquals("unsupported", failure.code)
@@ -105,6 +111,49 @@ class DeviceControlsTest {
         assertTrue(health.has("wake_word_enabled"))
         assertTrue(health.has("wake_listening_active"))
         assertTrue(health.has("hardware_mic_muted"))
+=======
+    @Test fun registersNotifyCommandSchema() {
+        val registered = EchoMuseRuntime.buildDeviceDescription("test").registerMessage("1")
+            .getJSONObject("params").getJSONObject("commands_v2")
+        val notify = registered.getJSONObject("display.notify")
+        assertEquals("string", notify.getJSONObject("required").getJSONObject("title").getString("type"))
+        assertEquals("string", notify.getJSONObject("required").getJSONObject("text").getString("type"))
+        assertEquals("integer", notify.getJSONObject("optional").getJSONObject("ttl_s").getString("type"))
+    }
+
+    @Test fun notifyRejectsInvalidTtl() {
+        for (value in listOf("300", true, 0, 4, 0.5, 3601)) {
+            val result = EchoMuseRuntime.executeDeviceCommand(
+                "display.notify",
+                JSONObject().put("title", "t").put("text", "x").put("ttl_s", value),
+            )
+            assertEquals("ttl_s must be an integer from 5 to 3600", result.getString("error"))
+        }
+        assertNull(EchoMuseRuntime.state.value.notifyCard)
+    }
+
+    @Test fun notifyShowsAndDismissesCard() {
+        try {
+            val result = EchoMuseRuntime.executeDeviceCommand(
+                "display.notify",
+                JSONObject().put("title", "5分後に予定").put("text", "09:00〜 会議（仕事）"),
+            )
+            assertTrue(result.getBoolean("ok"))
+            assertEquals(300, result.getJSONObject("payload").getInt("ttl_s"))
+            val card = EchoMuseRuntime.state.value.notifyCard
+            assertEquals("5分後に予定", card?.title)
+            assertEquals("09:00〜 会議（仕事）", card?.text)
+            // Empty title+text dismisses.
+            val cleared = EchoMuseRuntime.executeDeviceCommand(
+                "display.notify",
+                JSONObject().put("title", "").put("text", ""),
+            )
+            assertTrue(cleared.getBoolean("ok"))
+            assertNull(EchoMuseRuntime.state.value.notifyCard)
+        } finally {
+            EchoMuseRuntime.dismissNotifyCard()
+        }
+>>>>>>> theirs
     }
 
     @Test fun roundsToNearestDeviceStep() {

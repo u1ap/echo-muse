@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
 
 val museGadgetSdkVersion = "v0.1.0"
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val voiceThreadId = localProps.getProperty("echo.voiceThreadId", "").trim()
+val echoKeystorePath = localProps.getProperty("echo.keystoreFile", "").trim()
+val echoKeystoreFile = if (echoKeystorePath.isNotEmpty()) rootProject.file(echoKeystorePath) else null
 
 android {
     namespace = "jp.nuits.echomuse"
@@ -12,9 +21,24 @@ android {
         applicationId = "jp.nuits.echomuse"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 11
+        versionName = "0.1.10-custom"
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
+        buildConfigField("String", "VOICE_THREAD_ID", "\"$voiceThreadId\"")
+        ndk {
+            abiFilters += "armeabi-v7a"
+        }
+    }
+
+    if (echoKeystoreFile != null && echoKeystoreFile.exists()) {
+        signingConfigs {
+            create("echo") {
+                storeFile = echoKeystoreFile
+                storePassword = localProps.getProperty("echo.keystorePassword", "android")
+                keyAlias = localProps.getProperty("echo.keyAlias", "androiddebugkey")
+                keyPassword = localProps.getProperty("echo.keyPassword", "android")
+            }
+        }
     }
 
     buildFeatures {
@@ -27,6 +51,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (echoKeystoreFile != null && echoKeystoreFile.exists()) {
+                signingConfig = signingConfigs.getByName("echo")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

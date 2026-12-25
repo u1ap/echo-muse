@@ -43,6 +43,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -51,6 +53,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -260,6 +265,18 @@ class MainActivity : Activity() {
     private lateinit var callContainer: FrameLayout
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
+    private lateinit var dashboardContainer: FrameLayout
+    private lateinit var dashboardWebView: WebView
+    private var dashboardVisible = false
+    private var dashboardLoaded = false
+    private lateinit var notifyOverlay: FrameLayout
+    private lateinit var notifyTitleView: TextView
+    private lateinit var notifyTextView: TextView
+    private var renderedNotifyId: Long? = null
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var touchHeld = false
+    private var nextAutoSwitchAt = 0L
 
     // Standby views
     private lateinit var micState: TextView
@@ -269,6 +286,7 @@ class MainActivity : Activity() {
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyNightBtn: TextView
+    private lateinit var weatherBtn: WeatherIconView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
@@ -345,11 +363,54 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
+                walk.tick(standbyContainer.isShown && !dashboardVisible && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
                     EchoMuseRuntime.state.value.nightDimEnabled)
+                maybeAutoSwitchScreen()
                 delay(1000L)
             }
         }
+        uiScope.launch { weatherFetchLoop() }
+    }
+
+    // Current weather for Yamagata City (same location as the dashboard),
+    // shown as an icon on the standby dashboard button. Refreshed every
+    // 30 minutes; on failure the previous icon (or the "天気" text
+    // fallback) stays and the fetch is retried after 5 minutes.
+    private suspend fun weatherFetchLoop() {
+        while (true) {
+            val kind = withContext(Dispatchers.IO) { fetchWeatherKind() }
+            if (kind != null) {
+                weatherBtn.kind = kind
+                weatherBtn.contentDescription =
+                    "現在の天気: " + kind.label + "。ダッシュボードを表示"
+                delay(30 * 60_000L)
+            } else {
+                delay(5 * 60_000L)
+            }
+        }
+    }
+
+    private fun fetchWeatherKind(): WeatherKind? = try {
+        val url = URL(
+            "https://api.open-meteo.com/v1/forecast" +
+                "?latitude=35.681&longitude=139.767&current=weather_code",
+        )
+        val conn = url.openConnection() as HttpURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 10_000
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                null
+            } else {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val code = JSONObject(body).getJSONObject("current").getInt("weather_code")
+                weatherKindForCode(code)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    } catch (_: Exception) {
+        null
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -438,6 +499,14 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (::notifyOverlay.isInitialized && notifyOverlay.visibility == View.VISIBLE) {
+            EchoMuseRuntime.dismissNotifyCard()
+            return
+        }
+        if (::dashboardContainer.isInitialized && dashboardVisible) {
+            setDashboardVisible(false)
+            return
+        }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
             settingsOverlay.visibility = View.GONE
             return
@@ -472,6 +541,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::dashboardWebView.isInitialized) dashboardWebView.destroy()
         releaseClip()
         EchoMuseRuntime.attachVideoSurface(null)
         callLiveSurface?.release()
@@ -520,7 +590,9 @@ class MainActivity : Activity() {
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
+        dashboardContainer = buildDashboardLayout()
         settingsOverlay = buildSettingsOverlay()
+        notifyOverlay = buildNotifyLayout()
 
         perimeterView = PerimeterFrameView(this)
         dimScrimView = View(this).apply {
@@ -533,7 +605,11 @@ class MainActivity : Activity() {
         rootFrame.addView(callContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(dashboardContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        // Notification card sits above standby/dashboard/settings so it is
+        // always in front; the perimeter signal and night dim stay above it.
+        rootFrame.addView(notifyOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
@@ -575,9 +651,26 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) walk.touch(true)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            touchHeld = true
+            walk.touch(true)
+            swipeDownX = event.x
+            swipeDownY = event.y
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            val dx = event.x - swipeDownX
+            val dy = event.y - swipeDownY
+            val stage = EchoMuseRuntime.state.value.effectiveStage
+            if (kotlin.math.abs(dx) > 160f && kotlin.math.abs(dy) < 90f &&
+                stage == ScreenStage.STANDBY &&
+                settingsOverlay.visibility != View.VISIBLE) {
+                if (dx < 0 && !dashboardVisible) setDashboardVisible(true)
+                else if (dx > 0 && dashboardVisible) setDashboardVisible(false)
+            }
+        }
         val handled = super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touchHeld = false
             walk.touch(false)
         }
         return handled
@@ -622,15 +715,15 @@ class MainActivity : Activity() {
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 310, 54)
+        panel.place(brand, 40, 28, 260, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, "夜間モード") { EchoMuseRuntime.toggleNightDim() }
-        panel.place(standbyNightBtn, 356, 28, 54, 54)
+        panel.place(standbyNightBtn, 324, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, "設定") {
             walk.stop()
             renderSettings(EchoMuseRuntime.state.value)
             settingsOverlay.visibility = View.VISIBLE
         }
-        panel.place(gear, 424, 28, 54, 54)
+        panel.place(gear, 392, 28, 54, 54)
         val clock = FrameLayout(context).apply {
             clockTextView = label("", 144).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -679,7 +772,126 @@ class MainActivity : Activity() {
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
         panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        weatherBtn = WeatherIconView(context).apply {
+            background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
+            contentDescription = "ダッシュボードを表示"
+            setOnClickListener { setDashboardVisible(true) }
+        }
+        place(weatherBtn, 902, 28, 54, 54)
+        walk = StandbyMotion(panel)
+    }
+
+    // Burn-in protection: automatically alternate between the standby
+    // (avatar) screen and the dashboard (weather) screen at the same
+    // random 5-10 minute interval the former left/right swap motion used
+    // (Random.nextLong(300_000, 600_001)). Paused during calls, notify
+    // cards, setup/suspended screens, settings, and while touching.
+    private fun scheduleAutoSwitch() {
+        nextAutoSwitchAt = SystemClock.uptimeMillis() +
+            kotlin.random.Random.nextLong(300_000, 600_001)
+    }
+
+    private fun maybeAutoSwitchScreen() {
+        if (nextAutoSwitchAt == 0L) {
+            scheduleAutoSwitch()
+            return
+        }
+        val st = EchoMuseRuntime.state.value
+        val blocked = st.effectiveStage != ScreenStage.STANDBY ||
+            st.suspendedVmId != null ||
+            st.notifyCard != null ||
+            settingsOverlay.visibility == View.VISIBLE ||
+            touchHeld ||
+            !hasWindowFocus()
+        if (blocked) {
+            // Pause the countdown (clock loop ticks once per second).
+            nextAutoSwitchAt += 1000L
+            return
+        }
+        if (SystemClock.uptimeMillis() >= nextAutoSwitchAt) {
+            setDashboardVisible(!dashboardVisible, manual = false)
+            scheduleAutoSwitch()
+        }
+    }
+
+    private fun setDashboardVisible(show: Boolean, manual: Boolean = true) {
+        if (manual) scheduleAutoSwitch()
+        dashboardVisible = show
+        if (show) {
+            walk.stop()
+            if (!dashboardLoaded) {
+                dashboardLoaded = true
+                dashboardWebView.loadUrl("file:///android_asset/echo-clock.html")
+            }
+            dashboardContainer.visibility = View.VISIBLE
+        } else {
+            dashboardContainer.visibility = View.GONE
+        }
+    }
+
+    private fun buildDashboardLayout() = FrameLayout(this).apply {
+        visibility = View.GONE
+        setBackgroundColor(0xFF0B1020.toInt())
+        dashboardWebView = WebView(context).apply {
+            setBackgroundColor(0xFF0B1020.toInt())
+            webViewClient = WebViewClient()
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
+            settings.textZoom = 100
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        addView(dashboardWebView, MATCH_PARENT, MATCH_PARENT)
+        // Same position as the standby dashboard toggle, so the tap target does not move.
+        val backBtn = label("戻る", 20, true).apply {
+            background = roundedBg(0x660B1020, 27f, 0x2BFFFFFF, 1)
+            contentDescription = "待機画面に戻る"
+            setOnClickListener { setDashboardVisible(false) }
+        }
+        place(backBtn, 902, 28, 54, 54)
+        val talkBtn = label("話す", 24, true).apply {
+            setTextColor(ink)
+            background = roundedBg(mint, 32f)
+            contentDescription = "Muse と話す"
+            setOnClickListener { EchoMuseRuntime.startVoiceCall() }
+        }
+        place(talkBtn, 40, 396, 150, 64)
+    }
+
+    private fun buildNotifyLayout() = FrameLayout(this).apply {
+        visibility = View.GONE
+        // Dim scrim: visual only, touches outside the card fall through so
+        // underlying controls (e.g. call hang-up) stay reachable.
+        addView(View(context).apply {
+            setBackgroundColor(0x73000000)
+            isClickable = false
+        }, MATCH_PARENT, MATCH_PARENT)
+        val card = FrameLayout(context).apply {
+            background = roundedBg(0xFF151C33.toInt(), 28f, 0xFF2A3557.toInt(), 2)
+            isClickable = true
+        }
+        place(card, 140, 84, 680, 300)
+        notifyTitleView = label("", 40, true).apply {
+            setTextColor(0xFFF5C97D.toInt())
+            setPadding(36, 0, 36, 0)
+        }
+        card.place(notifyTitleView, 0, 28, 680, 58)
+        notifyTextView = label("", 32).apply {
+            setPadding(36, 0, 36, 0)
+        }
+        card.place(notifyTextView, 0, 96, 680, 104)
+        val closeBtn = label("閉じる", 26, true).apply {
+            setTextColor(ink)
+            background = roundedBg(mint, 32f)
+            contentDescription = "通知を閉じる"
+            setOnClickListener { EchoMuseRuntime.dismissNotifyCard() }
+        }
+        card.place(closeBtn, 230, 212, 220, 64)
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1007,10 +1219,26 @@ class MainActivity : Activity() {
         perimeterView.setCountdown(if (sig == PerimeterFrameView.SignalMode.LISTENING) st.hangupSeconds else 0)
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
+        if (stage != ScreenStage.STANDBY || showSuspended) dashboardVisible = false
+        dashboardContainer.visibility =
+            if (dashboardVisible && stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
+
+        val notify = st.notifyCard
+        if (notify == null) {
+            notifyOverlay.visibility = View.GONE
+            renderedNotifyId = null
+        } else {
+            if (renderedNotifyId != notify.id) {
+                renderedNotifyId = notify.id
+                notifyTitleView.text = notify.title
+                notifyTextView.text = notify.text
+            }
+            notifyOverlay.visibility = View.VISIBLE
+        }
 
         if (stage != ScreenStage.STANDBY || showSuspended) walk.stop()
         // The live H.264 decoder and local avatar clips share the hardware decoder.

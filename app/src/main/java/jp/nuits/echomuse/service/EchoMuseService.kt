@@ -85,6 +85,7 @@ import jp.nuits.muse.wakeword.WakeWordDetector
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -109,6 +110,12 @@ enum class ErrorSeverity {
     NETWORK_WARNING,
     AUTH_REQUIRED,
 }
+
+data class NotifyCard(
+    val id: Long,
+    val title: String,
+    val text: String,
+)
 
 data class EchoMuseUiState(
     val initialized: Boolean = false,
@@ -138,6 +145,7 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
+    val notifyCard: NotifyCard? = null,
     val nightDimEnabled: Boolean = false,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
@@ -173,6 +181,8 @@ data class EchoMuseUiState(
 @SuppressLint("StaticFieldLeak")
 object EchoMuseRuntime {
     private const val TAG = "EchoMuse"
+    // Optional side chat thread ID injected via local.properties (echo.voiceThreadId).
+    private val VOICE_THREAD_ID: String? = jp.nuits.echomuse.BuildConfig.VOICE_THREAD_ID.ifBlank { null }
     private val runtimeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Unhandled background coroutine exception", throwable)
     }
@@ -237,6 +247,58 @@ object EchoMuseRuntime {
     private var avatarSyncOwnerKey: String = ""
     private var tokenRotateJob: Job? = null
     private var audioLoopJob: Job? = null
+    private var notifyExpiryJob: Job? = null
+    private var nightDimAutoJob: Job? = null
+    // Manual night-dim override, valid only until the next 20:00/08:00 boundary.
+    @Volatile
+    private var nightDimOverrideSegmentStartMs: Long? = null
+    private var nextNotifyId: Long = 0L
+
+    /**
+     * Show a notification card (display.notify) with an on-device bell.
+     * During a voice call the card is shown silently so the call audio and
+     * captions are not disturbed. Returns the card id.
+     */
+    internal fun showNotifyCard(title: String, text: String, ttlSeconds: Int): Long {
+        val id = synchronized(this) { ++nextNotifyId }
+        notifyExpiryJob?.cancel()
+        _state.update { it.copy(notifyCard = NotifyCard(id, title, text)) }
+        if (_state.value.callPhase == CallPhase.IDLE) {
+            EarconPlayer.playNotifyBell()
+        }
+        // Bring Echo Muse to the front so the card is visible even if another
+        // app (e.g. Fully Kiosk) is currently displayed.
+        try {
+            appContext?.let { ctx ->
+                ctx.startActivity(
+                    Intent(ctx, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            }
+        } catch (_: Exception) {
+        }
+        notifyExpiryJob = scope.launch {
+            delay(ttlSeconds.coerceAtLeast(1) * 1000L)
+            dismissNotifyCard(id)
+        }
+        return id
+    }
+
+    /** Dismiss the notification card and stop the bell. With [id], only that card. */
+    fun dismissNotifyCard(id: Long? = null) {
+        var dismissed = false
+        _state.update { s ->
+            if (s.notifyCard != null && (id == null || s.notifyCard.id == id)) {
+                dismissed = true
+                s.copy(notifyCard = null)
+            } else s
+        }
+        if (dismissed) {
+            notifyExpiryJob?.cancel()
+            notifyExpiryJob = null
+            EarconPlayer.stopNotifyBell()
+        }
+    }
 
     private val callLock = Any()
     private var nextCallGen: Long = 0L
@@ -330,6 +392,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
+- Supports `display.notify` to ring an on-device bell and show a notification card (title, text, optional ttl_s, default 300) over the standby/dashboard screen, with a close button on the device. Empty title and text dismisses the current card. During a voice call the card is shown without sound.
 - Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
@@ -345,6 +408,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             }
         }
         refreshStateFromDisk()
+        ensureNightDimAutoLoop()
         ensureBackgroundLoops()
     }
 
@@ -513,7 +577,56 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun toggleNightDim() {
+        // Manual override: respected until the next 20:00/08:00 boundary,
+        // after which automatic scheduling takes over again.
+        nightDimOverrideSegmentStartMs = nightDimSegmentStartMs(System.currentTimeMillis())
         _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
+    }
+
+    /** Start (epoch ms) of the current day/night segment: 20:00-08:00 is night. */
+    private fun nightDimSegmentStartMs(nowMs: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = nowMs
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        when {
+            hour >= 20 -> cal.set(Calendar.HOUR_OF_DAY, 20)
+            hour < 8 -> {
+                cal.add(Calendar.DAY_OF_YEAR, -1)
+                cal.set(Calendar.HOUR_OF_DAY, 20)
+            }
+            else -> cal.set(Calendar.HOUR_OF_DAY, 8)
+        }
+        return cal.timeInMillis
+    }
+
+    private fun applyAutoNightDim() {
+        val nowMs = System.currentTimeMillis()
+        val segmentStart = nightDimSegmentStartMs(nowMs)
+        val override = nightDimOverrideSegmentStartMs
+        if (override != null) {
+            if (override == segmentStart) return // manual override still valid
+            nightDimOverrideSegmentStartMs = null // boundary crossed: back to auto
+        }
+        val hour = Calendar.getInstance().apply { timeInMillis = nowMs }
+            .get(Calendar.HOUR_OF_DAY)
+        val night = hour >= 20 || hour < 8
+        if (_state.value.nightDimEnabled != night) {
+            _state.update { it.copy(nightDimEnabled = night) }
+        }
+    }
+
+    private fun ensureNightDimAutoLoop() {
+        applyAutoNightDim()
+        if (nightDimAutoJob?.isActive == true) return
+        nightDimAutoJob = scope.launch {
+            while (isActive) {
+                delay(30_000L)
+                applyAutoNightDim()
+            }
+        }
     }
 
     fun startBlePairing(timeoutSec: Int = 600) {
@@ -698,6 +811,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun unpairDevice() {
+        dismissNotifyCard()
         hangupCall("unpair")
         stopBlePairing()
         closeSoundPlayer()
@@ -1053,6 +1167,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     RealtimeVoiceCall(
                         session = session,
                         deviceId = pairing.nodeId,
+                        threadId = VOICE_THREAD_ID,
                         screen = true,
                         halfDuplex = true,
                         silenceTimer = silenceTimer,
@@ -1147,6 +1262,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             session = session,
                             deviceId = pairing.nodeId,
                             videoSink = h264Decoder,
+                            threadId = VOICE_THREAD_ID,
                             halfDuplex = true,
                             silenceTimer = silenceTimer,
                             overallTimeoutSec = 300.0,
@@ -2000,6 +2116,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val st = store
         val stillPaired = st?.loadPairing() != null
         if (!stillPaired) {
+            dismissNotifyCard()
             stopBlePairing()
             closeSoundPlayer()
             linkStopDeferred?.complete(Unit)
@@ -2088,6 +2205,17 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     "text" to Parameter(JsonType.STRING, "Note text to pin on screen, or empty string to clear."),
                 ),
             ) { params -> invokeGuarded("display.card", params) },
+            Command(
+                name = "display.notify",
+                description = "Ring an on-device bell and show a notification card with a close button on the Echo Show 5. Empty title and text dismisses the current card.",
+                required = mapOf(
+                    "title" to Parameter(JsonType.STRING, "Notification title."),
+                    "text" to Parameter(JsonType.STRING, "Notification body text."),
+                ),
+                optional = mapOf(
+                    "ttl_s" to Parameter(JsonType.INTEGER, "Seconds until the card auto-dismisses (5-3600, default 300)."),
+                ),
+            ) { params -> invokeGuarded("display.notify", params) },
             Command(
                 name = "audio.set_volume",
                 description = "Set media volume to the nearest supported step. Zero mutes playback.",
@@ -2205,6 +2333,32 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     throw CommandFailure("unpaired", "unpaired")
                 } else {
                     JSONObject().put("pinned", text)
+                }
+            }
+            "display.notify" -> {
+                val st = store
+                if (ownerKey != null && st != null && !st.matchesPairing(ownerKey)) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val ttlRaw = params.opt("ttl_s")
+                val ttl = if (ttlRaw == null || ttlRaw == JSONObject.NULL) {
+                    300
+                } else {
+                    val v = (ttlRaw as? Number)?.toDouble()
+                    if (v == null || v % 1.0 != 0.0 || v < 5 || v > 3600) {
+                        throw CommandFailure("invalid_params", "ttl_s must be an integer from 5 to 3600")
+                    }
+                    v.toInt()
+                }
+                val title = sanitizeDisplayText(params.optString("title", "")).trim().take(100)
+                val text = sanitizeDisplayText(params.optString("text", "")).trim().take(300)
+                if (title.isEmpty() && text.isEmpty()) {
+                    dismissNotifyCard()
+                    JSONObject().put("cleared", true)
+                } else {
+                    val id = showNotifyCard(title, text, ttl)
+                    JSONObject()
+                        .put("notify_id", id).put("title", title).put("text", text).put("ttl_s", ttl)
                 }
             }
             else -> throw CommandFailure("unsupported", "unknown command: $name")

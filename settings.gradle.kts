@@ -19,3 +19,14 @@ dependencyResolutionManagement {
 
 rootProject.name = "echo-muse"
 include(":app")
+
+val localGadgetSdk = file("../muse-gadget-android")
+if (localGadgetSdk.exists()) {
+    includeBuild(localGadgetSdk) {
+        dependencySubstitution {
+            substitute(module("com.github.nuitsjp.muse-gadget-android:core")).using(project(":core"))
+            substitute(module("com.github.nuitsjp.muse-gadget-android:media-rtc")).using(project(":media-rtc"))
+            substitute(module("com.github.nuitsjp.muse-gadget-android:wakeword")).using(project(":wakeword"))
+        }
+    }
+}
