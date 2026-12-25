@@ -1,5 +1,6 @@
 package jp.nuits.echomuse.service
 
+import jp.nuits.echomuse.BuildConfig
 import jp.nuits.muse.audio.AndroidSoundPlayer
 import jp.nuits.muse.audio.SoundPlayer
 import jp.nuits.muse.protocol.CommandFailure
@@ -7,14 +8,10 @@ import jp.nuits.muse.protocol.LinkSession
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-<<<<<<< ours
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
-=======
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
->>>>>>> theirs
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.Closeable
 
@@ -31,7 +28,11 @@ class DeviceControlsTest {
         ownerKey = "owner",
         player = object : SoundPlayer {
             override val state = SoundPlayer.State.IDLE
-            override suspend fun play(mp3: ByteArray, limitMs: Int): Int = 0
+            override val interruptions = 0L
+            override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int {
+                beforeStart()
+                return 0
+            }
         },
     )
 
@@ -47,17 +48,20 @@ class DeviceControlsTest {
 
     @Test fun registersExpectedCommandsAndGuide() {
         val description = EchoMuseRuntime.buildDeviceDescription("test")
-        assertTrue(description.guide.toByteArray(Charsets.UTF_8).size in 1..4096)
-        assertTrue(description.guide.contains("echomuse.health"))
-        assertTrue(description.guide.contains("sdk_version"))
-        assertTrue(description.guide.contains("sound.play"))
+        val guide = requireNotNull(description.guide)
+        assertTrue(guide.toByteArray(Charsets.UTF_8).size in 1..4096)
+        assertTrue(guide.contains("echomuse.health"))
+        assertTrue(guide.contains("sdk_version"))
+        assertTrue(guide.contains("sound.play"))
 
         val names = dummyCommands().map { it.name }.toSet()
         assertEquals(
             setOf(
+                "chat.create", "chat.list", "chat.switch", "chat.current",
                 "sound.play",
                 "echomuse.health",
                 "display.card",
+                "display.notify",
                 "audio.set_volume",
                 "display.set_brightness",
                 "media.play",
@@ -69,6 +73,18 @@ class DeviceControlsTest {
             names,
         )
         assertFalse("device.health" in names)
+    }
+
+    @Test fun guideExplainsVoiceDestinationsAndCreationConsent() {
+        val guide = requireNotNull(EchoMuseRuntime.buildDeviceDescription("test").guide)
+        assertTrue(guide.contains("voice and video calls in side chats"))
+        for (command in listOf("chat.list", "chat.current", "chat.create", "chat.switch")) {
+            assertTrue(guide.contains(command))
+        }
+        assertTrue(guide.contains(ChatTargets.FIRST_MESSAGE))
+        assertTrue(guide.contains("confirmed=true"))
+        assertTrue(guide.contains("select=false"))
+        assertTrue(guide.contains("end the call"))
     }
 
     @Test fun rejectsUnpairedMediaAccess() {
@@ -96,7 +112,6 @@ class DeviceControlsTest {
         }
     }
 
-<<<<<<< ours
     @Test fun rejectsLegacyDeviceHealthCommandName() {
         val failure = expectFailure { EchoMuseRuntime.executeDeviceCommand("device.health", JSONObject()) }
         assertEquals("unsupported", failure.code)
@@ -105,29 +120,25 @@ class DeviceControlsTest {
     @Test fun healthReportsValidSdkVersionTag() {
         val health = EchoMuseRuntime.executeDeviceCommand("echomuse.health", JSONObject())
         val sdkVersion = health.getString("sdk_version")
+        assertEquals(BuildConfig.MUSE_GADGET_SDK_VERSION, sdkVersion)
         assertTrue("Expected v-prefixed SemVer tag, got $sdkVersion", Regex("^v\\d+\\.\\d+\\.\\d+$").matches(sdkVersion))
         assertTrue(health.has("uptime_seconds"))
         assertTrue(health.has("jvm_used_mb"))
         assertTrue(health.has("wake_word_enabled"))
         assertTrue(health.has("wake_listening_active"))
         assertTrue(health.has("hardware_mic_muted"))
-=======
-    @Test fun registersNotifyCommandSchema() {
-        val registered = EchoMuseRuntime.buildDeviceDescription("test").registerMessage("1")
-            .getJSONObject("params").getJSONObject("commands_v2")
-        val notify = registered.getJSONObject("display.notify")
-        assertEquals("string", notify.getJSONObject("required").getJSONObject("title").getString("type"))
-        assertEquals("string", notify.getJSONObject("required").getJSONObject("text").getString("type"))
-        assertEquals("integer", notify.getJSONObject("optional").getJSONObject("ttl_s").getString("type"))
     }
 
     @Test fun notifyRejectsInvalidTtl() {
         for (value in listOf("300", true, 0, 4, 0.5, 3601)) {
-            val result = EchoMuseRuntime.executeDeviceCommand(
-                "display.notify",
-                JSONObject().put("title", "t").put("text", "x").put("ttl_s", value),
-            )
-            assertEquals("ttl_s must be an integer from 5 to 3600", result.getString("error"))
+            val failure = expectFailure {
+                EchoMuseRuntime.executeDeviceCommand(
+                    "display.notify",
+                    JSONObject().put("title", "t").put("text", "x").put("ttl_s", value),
+                )
+            }
+            assertEquals("invalid_params", failure.code)
+            assertEquals("ttl_s must be an integer from 5 to 3600", failure.message)
         }
         assertNull(EchoMuseRuntime.state.value.notifyCard)
     }
@@ -138,8 +149,7 @@ class DeviceControlsTest {
                 "display.notify",
                 JSONObject().put("title", "5分後に予定").put("text", "09:00〜 会議（仕事）"),
             )
-            assertTrue(result.getBoolean("ok"))
-            assertEquals(300, result.getJSONObject("payload").getInt("ttl_s"))
+            assertEquals(300, result.getInt("ttl_s"))
             val card = EchoMuseRuntime.state.value.notifyCard
             assertEquals("5分後に予定", card?.title)
             assertEquals("09:00〜 会議（仕事）", card?.text)
@@ -148,12 +158,11 @@ class DeviceControlsTest {
                 "display.notify",
                 JSONObject().put("title", "").put("text", ""),
             )
-            assertTrue(cleared.getBoolean("ok"))
+            assertTrue(cleared.getBoolean("cleared"))
             assertNull(EchoMuseRuntime.state.value.notifyCard)
         } finally {
             EchoMuseRuntime.dismissNotifyCard()
         }
->>>>>>> theirs
     }
 
     @Test fun roundsToNearestDeviceStep() {
@@ -170,8 +179,10 @@ class DeviceControlsTest {
             var playCalls: Int = 0
             var closeCalls: Int = 0
 
-            override suspend fun play(mp3: ByteArray, limitMs: Int): Int {
+            override val interruptions get() = closeCalls.toLong()
+            override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit): Int {
                 check(state != SoundPlayer.State.CLOSED) { "closed player should not be reused" }
+                beforeStart()
                 playCalls += 1
                 return mp3.size
             }
@@ -188,7 +199,12 @@ class DeviceControlsTest {
         try {
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(3, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1, 2, 3), 5_000) })
+            val generation = EchoMuseRuntime.runtimeSoundPlayer.interruptions
+            var started = false
+            assertEquals(3, runBlocking {
+                EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1, 2, 3), 5_000) { started = true }
+            })
+            assertTrue(started)
             assertEquals(1, created.size)
             assertEquals(1, created[0].playCalls)
 
@@ -196,18 +212,29 @@ class DeviceControlsTest {
             assertEquals(SoundPlayer.State.BUSY, EchoMuseRuntime.runtimeSoundPlayer.state)
 
             EchoMuseRuntime.closeSoundPlayer()
+            assertEquals(generation + 1, EchoMuseRuntime.runtimeSoundPlayer.interruptions)
             assertEquals(1, created[0].closeCalls)
             assertEquals(SoundPlayer.State.CLOSED, created[0].state)
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(2, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(4, 5), 3_000) })
+            val failure = expectFailure {
+                runBlocking {
+                    EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(1), 3_000) {
+                        if (generation != EchoMuseRuntime.runtimeSoundPlayer.interruptions)
+                            throw CommandFailure("interrupted", "The call interrupted the download")
+                    }
+                }
+            }
+            assertEquals("interrupted", failure.code)
+            assertEquals(0, created[1].playCalls)
+            assertEquals(2, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(4, 5), 3_000) {} })
             assertEquals(2, created.size)
             assertEquals(1, created[1].playCalls)
 
             created[1].state = SoundPlayer.State.CLOSED
             assertEquals(SoundPlayer.State.IDLE, EchoMuseRuntime.runtimeSoundPlayer.state)
 
-            assertEquals(1, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(6), 1_000) })
+            assertEquals(1, runBlocking { EchoMuseRuntime.runtimeSoundPlayer.play(byteArrayOf(6), 1_000) {} })
             assertEquals(3, created.size)
             assertEquals(1, created[2].playCalls)
         } finally {
