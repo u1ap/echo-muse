@@ -291,7 +291,7 @@ class MainActivity : Activity() {
     private fun fetchWeatherKind(): WeatherKind? = try {
         val url = URL(
             "https://api.open-meteo.com/v1/forecast" +
-                "?latitude=35.681&longitude=139.767&current=weather_code",
+                "?latitude=38.255&longitude=140.339&current=weather_code",
         )
         val conn = url.openConnection() as HttpURLConnection
         conn.connectTimeout = 10_000

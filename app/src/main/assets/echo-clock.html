@@ -34,7 +34,7 @@ font-family:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;font-variant-num
 </div>
 <script>
 // ===== 設定: 場所を変える場合はここ =====
-var LAT=35.681, LON=139.767; // デフォルト（東京）
+var LAT=38.255, LON=140.339; // 山形県山形市
 // ======================================
 
 function night(){var h=new Date().getHours();
@@ -128,7 +128,7 @@ w+='<div class="d"><span>'+pad(dd.getMonth()+1,2)+'/'+pad(dd.getDate(),2)+'（'+
 w+='</div>';}
 document.getElementById('p2l').innerHTML=h;
 document.getElementById('p2r').innerHTML=w
-+'<div class="src">'+wxAt+'更新　天気: Open-Meteo</div>';}
++'<div class="src">'+wxAt+'更新　天気: Open-Meteo（山形市）</div>';}
 render2();setInterval(render2,1000);
 setInterval(function(){var d=new Date();if(d.getHours()==4&&d.getMinutes()==0)location.reload();},30000);
 </script></body></html>
