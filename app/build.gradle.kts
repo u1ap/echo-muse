@@ -4,7 +4,7 @@ plugins {
     id("com.android.application")
 }
 
-val museGadgetSdkVersion = "v0.2.0"
+val museGadgetSdkVersion = "v0.4.0"
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -20,8 +20,8 @@ android {
         applicationId = "jp.nuits.echomuse"
         minSdk = 30
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.1.10-custom"
+        versionCode = 12
+        versionName = "0.1.11-custom"
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
         ndk {
             abiFilters += "armeabi-v7a"
@@ -66,11 +66,6 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
-    }
-
-    lint {
-        checkReleaseBuilds = false
-        abortOnError = false
     }
 }
 
