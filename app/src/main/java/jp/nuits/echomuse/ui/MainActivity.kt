@@ -291,6 +291,8 @@ class MainActivity : Activity() {
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyNightBtn: TextView
     private lateinit var weatherBtn: WeatherIconView
+    private lateinit var dashboardBackBtn: TextView
+    private lateinit var sideMenuBar: FrameLayout
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
@@ -352,6 +354,7 @@ class MainActivity : Activity() {
     companion object {
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
         private const val REQ_PERMISSIONS = 2001
+        private const val SIDE_MENU_WIDTH = 82
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -606,6 +609,7 @@ class MainActivity : Activity() {
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
         dashboardContainer = buildDashboardLayout()
+        sideMenuBar = buildSideMenuBar()
         settingsList = buildSettingsList()
         tuning = WakeTuning()
         settingsOverlay = FrameLayout(this).apply {
@@ -627,6 +631,7 @@ class MainActivity : Activity() {
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dashboardContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.place(sideMenuBar, 0, 0, SIDE_MENU_WIDTH, 480)
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         // Notification card sits above standby/dashboard/settings so it is
         // always in front; the perimeter signal and night dim stay above it.
@@ -746,36 +751,28 @@ class MainActivity : Activity() {
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 260, 54)
-        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
-        panel.place(standbyNightBtn, 324, 28, 54, 54)
-        val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
-            walk.stop()
-            renderSettings(EchoMuseRuntime.state.value)
-            settingsOverlay.visibility = View.VISIBLE
-        }
-        panel.place(gear, 392, 28, 54, 54)
+        panel.place(brand, 104, 28, 396, 54)
         val clock = FrameLayout(context).apply {
-            clockTextView = label("", 144).apply {
+            clockTextView = label("", 132).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
                 letterSpacing = -0.04f
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
-            place(clockTextView, 0, 0, 420, 170)
+            place(clockTextView, 0, 0, 396, 160)
             dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
+            place(dateTextView, 8, 152, 390, 42)
             pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(pinnedNoticeView, 9, 200, 426, 56)
+            place(pinnedNoticeView, 8, 196, 394, 56)
         }
-        panel.place(clock, 35, 105, 440, 256)
+        panel.place(clock, 100, 105, 404, 256)
         clock.pivotY = 105f
         clock.pivotX = 172f
         val portrait = FrameLayout(context).apply {
-            background = roundedBg(0x17FFFFFF, 224f)
+            background = roundedBg(0x17FFFFFF, 212f)
         }
-        panel.place(portrait, 496, 16, 448, 448)
-        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
-        portrait.place(rim, 10, 10, 428, 428)
+        panel.place(portrait, 514, 28, 424, 424)
+        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 202f) }
+        portrait.place(rim, 10, 10, 404, 404)
         standbyPrimaryCard = object : FrameLayout(context) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN &&
@@ -783,16 +780,16 @@ class MainActivity : Activity() {
                 return super.dispatchTouchEvent(event)
             }
         }.apply {
-            background = roundedBg(Color.WHITE, 210f)
-            outlineProvider = roundedOutline(210f)
+            background = roundedBg(Color.WHITE, 198f)
+            outlineProvider = roundedOutline(198f)
             clipToOutline = true
             contentDescription = getString(R.string.cd_talk_with_muse)
         }
-        portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
+        portrait.place(standbyPrimaryCard, 14, 14, 396, 396)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        standbyPrimaryCard.place(standbyAvatarImage, 19, 38, 382, 382)
+        standbyPrimaryCard.place(standbyAvatarImage, 18, 34, 360, 360)
         standbyAvatarVideo = avatarVideo()
-        standbyPrimaryCard.place(standbyAvatarVideo, 19, 38, 382, 382)
+        standbyPrimaryCard.place(standbyAvatarVideo, 18, 34, 360, 360)
         standbyPrimaryTitle = label("", 23, true).apply {
             setTextColor(ink)
             setPadding(44, 0, 44, 0)
@@ -803,14 +800,43 @@ class MainActivity : Activity() {
             maxLines = 1
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        panel.place(talk, 40, 372, 438, 74)
+        panel.place(talk, 104, 372, 396, 74)
+        walk = StandbyMotion(panel)
+    }
+
+    private fun buildSideMenuBar() = FrameLayout(this).apply {
+        setBackgroundColor(0xCC0A1228.toInt())
+        val divider = View(context).apply { setBackgroundColor(0x26FFFFFF) }
+        place(divider, SIDE_MENU_WIDTH - 1, 0, 1, 480)
+
+        // Top-left: weather icon (standby) / back button (dashboard) at identical coordinates.
         weatherBtn = WeatherIconView(context).apply {
             background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
             contentDescription = "ダッシュボードを表示"
             setOnClickListener { setDashboardVisible(true) }
         }
-        place(weatherBtn, 902, 28, 54, 54)
-        walk = StandbyMotion(panel)
+        place(weatherBtn, 14, 24, 54, 54)
+
+        dashboardBackBtn = roundButton(R.drawable.ic_back, "待機画面に戻る") {
+            setDashboardVisible(false)
+        }.apply {
+            visibility = View.GONE
+        }
+        place(dashboardBackBtn, 14, 24, 54, 54)
+
+        // Bottom-left (above settings): night-dim / brightness toggle.
+        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) {
+            EchoMuseRuntime.toggleNightDim()
+        }
+        place(standbyNightBtn, 14, 334, 54, 54)
+
+        // Bottom-left: settings button.
+        val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
+            walk.stop()
+            renderSettings(EchoMuseRuntime.state.value)
+            settingsOverlay.visibility = View.VISIBLE
+        }
+        place(gear, 14, 402, 54, 54)
     }
 
     // Burn-in protection: automatically alternate between the standby
@@ -849,6 +875,8 @@ class MainActivity : Activity() {
     private fun setDashboardVisible(show: Boolean, manual: Boolean = true) {
         if (manual) scheduleAutoSwitch()
         dashboardVisible = show
+        weatherBtn.visibility = if (show) View.GONE else View.VISIBLE
+        dashboardBackBtn.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
             walk.stop()
             if (!dashboardLoaded) {
@@ -878,21 +906,14 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
         }
-        addView(dashboardWebView, MATCH_PARENT, MATCH_PARENT)
-        // Same position as the standby dashboard toggle, so the tap target does not move.
-        val backBtn = label("戻る", 20, true).apply {
-            background = roundedBg(0x660B1020, 27f, 0x2BFFFFFF, 1)
-            contentDescription = "待機画面に戻る"
-            setOnClickListener { setDashboardVisible(false) }
-        }
-        place(backBtn, 902, 28, 54, 54)
+        place(dashboardWebView, SIDE_MENU_WIDTH, 0, 960 - SIDE_MENU_WIDTH, 480)
         val talkBtn = label("話す", 24, true).apply {
             setTextColor(ink)
             background = roundedBg(mint, 32f)
             contentDescription = "Muse と話す"
             setOnClickListener { EchoMuseRuntime.startVoiceCall() }
         }
-        place(talkBtn, 40, 396, 150, 64)
+        place(talkBtn, 104, 396, 150, 64)
     }
 
     private fun buildNotifyLayout() = FrameLayout(this).apply {
@@ -1527,11 +1548,15 @@ class MainActivity : Activity() {
         perimeterView.setCountdown(if (sig == PerimeterFrameView.SignalMode.LISTENING) st.hangupSeconds else 0)
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
-        if (stage != ScreenStage.STANDBY || showSuspended) dashboardVisible = false
+        val showStandby = stage == ScreenStage.STANDBY && !showSuspended
+        if (!showStandby) dashboardVisible = false
         dashboardContainer.visibility =
-            if (dashboardVisible && stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
+            if (dashboardVisible && showStandby) View.VISIBLE else View.GONE
+        sideMenuBar.visibility = if (showStandby) View.VISIBLE else View.GONE
+        weatherBtn.visibility = if (dashboardVisible) View.GONE else View.VISIBLE
+        dashboardBackBtn.visibility = if (dashboardVisible) View.VISIBLE else View.GONE
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
-        standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
+        standbyContainer.visibility = if (showStandby) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
 
