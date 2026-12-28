@@ -74,4 +74,21 @@ class SwitchBotClientTest {
         assertNull(r2.co2)
         assertNull(r2.battery)
     }
+
+    @Test fun renamesAndOrdersRoomsAccordingToConfig() {
+        val devices = listOf(
+            SwitchBotDevice("1", "CO2センサー（温湿度計）", "MeterPro(CO2)"),
+            SwitchBotDevice("2", "寝室温湿度計", "Meter"),
+            SwitchBotDevice("3", "ランドリー温湿度計", "Meter"),
+            SwitchBotDevice("4", "ガレージ温湿度計", "Meter"),
+            SwitchBotDevice("5", "リビング温湿度計", "Meter"),
+            SwitchBotDevice("6", "玄関温湿度計", "Meter"),
+        )
+        val spec = "リビング温湿度計:リビング,ランドリー温湿度計:ランドリー,ガレージ温湿度計:ガレージ,CO2センサー（温湿度計）:仕事部屋,寝室温湿度計:寝室"
+        val result = SwitchBotClient.applyRoomConfig(devices, spec)
+        assertEquals(
+            listOf("リビング", "ランドリー", "ガレージ", "仕事部屋", "寝室", "玄関"),
+            result.map { it.name },
+        )
+    }
 }

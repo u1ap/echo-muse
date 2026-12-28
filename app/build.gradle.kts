@@ -7,12 +7,14 @@ plugins {
 val museGadgetSdkVersion = "v0.4.0"
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+    if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) }
 }
 val echoKeystorePath = localProps.getProperty("echo.keystoreFile", "").trim()
 val echoKeystoreFile = if (echoKeystorePath.isNotEmpty()) rootProject.file(echoKeystorePath) else null
 val switchBotToken = localProps.getProperty("switchbot.token", "").trim()
 val switchBotSecret = localProps.getProperty("switchbot.secret", "").trim()
+val switchBotRooms = localProps.getProperty("switchbot.rooms", "").trim()
+    .replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "jp.nuits.echomuse"
@@ -27,6 +29,7 @@ android {
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
         buildConfigField("String", "SWITCHBOT_TOKEN", "\"$switchBotToken\"")
         buildConfigField("String", "SWITCHBOT_SECRET", "\"$switchBotSecret\"")
+        buildConfigField("String", "SWITCHBOT_ROOMS", "\"$switchBotRooms\"")
         ndk {
             abiFilters += "armeabi-v7a"
         }

@@ -60,6 +60,47 @@ object SwitchBotClient {
         return norm in SENSOR_TYPES || norm.contains("meter")
     }
 
+    internal fun formatRoomName(rawName: String): String {
+        val cleaned = rawName.trim()
+            .replace(Regex("(?:（温湿度計）|\\(温湿度計\\)|防水温湿度計|温湿度計)$"), "")
+            .trim()
+        return cleaned.ifEmpty { rawName.trim() }
+    }
+
+    /**
+     * Applies optional `sourceNameOrId:DisplayName,...` configuration from local.properties:
+     * matching devices are renamed and ordered first as specified; remaining devices follow
+     * with automatic suffix cleanup.
+     */
+    internal fun applyRoomConfig(
+        devices: List<SwitchBotDevice>,
+        roomConfigSpec: String,
+    ): List<SwitchBotDevice> {
+        val entries = roomConfigSpec.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { entry ->
+                val idx = entry.indexOf(':')
+                if (idx <= 0) null
+                else entry.substring(0, idx).trim() to entry.substring(idx + 1).trim()
+            }
+            .filter { (k, v) -> k.isNotEmpty() && v.isNotEmpty() }
+
+        val remaining = devices.toMutableList()
+        val ordered = mutableListOf<SwitchBotDevice>()
+        for ((key, displayName) in entries) {
+            val matchIdx = remaining.indexOfFirst { it.deviceId == key || it.name == key }
+            if (matchIdx >= 0) {
+                val dev = remaining.removeAt(matchIdx)
+                ordered += dev.copy(name = displayName)
+            }
+        }
+        for (dev in remaining) {
+            ordered += dev.copy(name = formatRoomName(dev.name))
+        }
+        return ordered
+    }
+
     internal fun computeSignature(token: String, secret: String, timestampMs: Long, nonce: String): String {
         val data = "$token$timestampMs$nonce".toByteArray(Charsets.UTF_8)
         val mac = Mac.getInstance("HmacSHA256")
@@ -156,10 +197,12 @@ object SwitchBotClient {
         token: String,
         secret: String,
         cachedDevices: List<SwitchBotDevice>? = null,
+        roomConfigSpec: String = "",
     ): Pair<List<SwitchBotDevice>, SwitchBotSnapshot> {
-        val devices = cachedDevices?.takeIf { it.isNotEmpty() }
+        val rawDevices = cachedDevices?.takeIf { it.isNotEmpty() }
             ?: parseSensorDevices(getJson("/devices", token, secret))
-        val rooms = devices.mapNotNull { dev ->
+        val configuredDevices = applyRoomConfig(rawDevices, roomConfigSpec)
+        val rooms = configuredDevices.mapNotNull { dev ->
             try {
                 parseStatusReading(dev, getJson("/devices/${dev.deviceId}/status", token, secret))
             } catch (_: Exception) {
@@ -167,6 +210,6 @@ object SwitchBotClient {
             }
         }
         val now = LocalTime.now().format(TIME_FMT)
-        return devices to SwitchBotSnapshot(rooms = rooms, updatedAt = now)
+        return rawDevices to SwitchBotSnapshot(rooms = rooms, updatedAt = now)
     }
 }

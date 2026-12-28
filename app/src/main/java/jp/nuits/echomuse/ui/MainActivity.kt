@@ -441,6 +441,7 @@ class MainActivity : Activity() {
                     token = BuildConfig.SWITCHBOT_TOKEN,
                     secret = BuildConfig.SWITCHBOT_SECRET,
                     cachedDevices = cached,
+                    roomConfigSpec = BuildConfig.SWITCHBOT_ROOMS,
                 )
             }
             switchBotDevices = devices
