@@ -1,6 +1,7 @@
 package jp.nuits.echomuse.ui
 
 import android.Manifest
+import jp.nuits.echomuse.BuildConfig
 import jp.nuits.echomuse.R
 import android.app.Activity
 import android.app.AlertDialog
@@ -78,6 +79,10 @@ import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
+import jp.nuits.echomuse.service.SwitchBotClient
+import jp.nuits.echomuse.service.SwitchBotDevice
+import jp.nuits.echomuse.service.SwitchBotRoomReading
+import jp.nuits.echomuse.service.SwitchBotSnapshot
 import jp.nuits.echomuse.service.WakeTest
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -270,10 +275,22 @@ class MainActivity : Activity() {
     private lateinit var setupContainer: FrameLayout
     private lateinit var settingsOverlay: FrameLayout
     private lateinit var settingsList: FrameLayout
+    private enum class StandbyPage { HOME, WEATHER, SWITCHBOT }
+
     private lateinit var dashboardContainer: FrameLayout
     private lateinit var dashboardWebView: WebView
-    private var dashboardVisible = false
+    private lateinit var switchBotContainer: FrameLayout
+    private lateinit var switchBotUpdatedView: TextView
+    private lateinit var switchBotRefreshBtn: TextView
+    private lateinit var switchBotGrid: LinearLayout
+    private lateinit var switchBotEmptyView: TextView
+    private var standbyPage: StandbyPage = StandbyPage.HOME
     private var dashboardLoaded = false
+    private var switchBotDevices: List<SwitchBotDevice>? = null
+    private var switchBotSnapshot: SwitchBotSnapshot? = null
+    private var switchBotFetching = false
+    private val switchBotConfigured: Boolean
+        get() = BuildConfig.SWITCHBOT_TOKEN.isNotBlank() && BuildConfig.SWITCHBOT_SECRET.isNotBlank()
     private lateinit var notifyOverlay: FrameLayout
     private lateinit var notifyTitleView: TextView
     private lateinit var notifyTextView: TextView
@@ -291,6 +308,7 @@ class MainActivity : Activity() {
     private lateinit var standbyNightBtn: TextView
     private lateinit var weatherBtn: WeatherIconView
     private lateinit var dashboardBackBtn: TextView
+    private lateinit var switchBotBtn: TextView
     private lateinit var sideMenuBar: FrameLayout
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -376,13 +394,72 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
-                walk.tick(standbyContainer.isShown && !dashboardVisible && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
+                walk.tick(standbyContainer.isShown && standbyPage == StandbyPage.HOME && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 maybeAutoSwitchScreen()
                 delay(1000L)
             }
         }
         uiScope.launch { weatherFetchLoop() }
+        uiScope.launch { switchBotFetchLoop() }
+    }
+
+    private suspend fun switchBotFetchLoop() {
+        while (true) {
+            if (switchBotConfigured) {
+                refreshSwitchBotData(forceReloadDevices = false)
+                delay(5 * 60_000L)
+            } else {
+                renderSwitchBotSnapshot()
+                delay(60 * 60_000L)
+            }
+        }
+    }
+
+    private fun triggerSwitchBotManualRefresh() {
+        if (switchBotFetching) return
+        uiScope.launch {
+            refreshSwitchBotData(forceReloadDevices = true)
+        }
+    }
+
+    private suspend fun refreshSwitchBotData(forceReloadDevices: Boolean) {
+        if (!switchBotConfigured) {
+            renderSwitchBotSnapshot()
+            return
+        }
+        if (switchBotFetching) return
+        switchBotFetching = true
+        if (::switchBotRefreshBtn.isInitialized) {
+            switchBotRefreshBtn.isEnabled = false
+            switchBotRefreshBtn.text = "更新中..."
+        }
+        try {
+            val cached = if (forceReloadDevices) null else switchBotDevices
+            val (devices, snapshot) = withContext(Dispatchers.IO) {
+                SwitchBotClient.fetchSnapshot(
+                    token = BuildConfig.SWITCHBOT_TOKEN,
+                    secret = BuildConfig.SWITCHBOT_SECRET,
+                    cachedDevices = cached,
+                )
+            }
+            switchBotDevices = devices
+            switchBotSnapshot = snapshot
+        } catch (e: Exception) {
+            val prev = switchBotSnapshot
+            switchBotSnapshot = SwitchBotSnapshot(
+                rooms = prev?.rooms.orEmpty(),
+                updatedAt = prev?.updatedAt.orEmpty(),
+                error = e.message ?: "取得エラー",
+            )
+        } finally {
+            switchBotFetching = false
+            if (::switchBotRefreshBtn.isInitialized) {
+                switchBotRefreshBtn.isEnabled = true
+                switchBotRefreshBtn.text = "更新"
+            }
+            renderSwitchBotSnapshot()
+        }
     }
 
     // Current weather for Yamagata City (same location as the dashboard),
@@ -516,8 +593,8 @@ class MainActivity : Activity() {
             EchoMuseRuntime.dismissNotifyCard()
             return
         }
-        if (::dashboardContainer.isInitialized && dashboardVisible) {
-            setDashboardVisible(false)
+        if (::dashboardContainer.isInitialized && standbyPage != StandbyPage.HOME) {
+            setStandbyPage(StandbyPage.HOME)
             return
         }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
@@ -608,6 +685,7 @@ class MainActivity : Activity() {
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
         dashboardContainer = buildDashboardLayout()
+        switchBotContainer = buildSwitchBotLayout()
         sideMenuBar = buildSideMenuBar()
         settingsList = buildSettingsList()
         tuning = WakeTuning()
@@ -630,6 +708,7 @@ class MainActivity : Activity() {
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dashboardContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(switchBotContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.place(sideMenuBar, 0, 0, SIDE_MENU_WIDTH, 480)
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         // Notification card sits above standby/dashboard/settings so it is
@@ -689,8 +768,19 @@ class MainActivity : Activity() {
             if (kotlin.math.abs(dx) > 160f && kotlin.math.abs(dy) < 90f &&
                 stage == ScreenStage.STANDBY &&
                 settingsOverlay.visibility != View.VISIBLE) {
-                if (dx < 0 && !dashboardVisible) setDashboardVisible(true)
-                else if (dx > 0 && dashboardVisible) setDashboardVisible(false)
+                if (dx < 0) {
+                    when (standbyPage) {
+                        StandbyPage.HOME -> setStandbyPage(StandbyPage.WEATHER)
+                        StandbyPage.WEATHER -> setStandbyPage(StandbyPage.SWITCHBOT)
+                        StandbyPage.SWITCHBOT -> {}
+                    }
+                } else if (dx > 0) {
+                    when (standbyPage) {
+                        StandbyPage.SWITCHBOT -> setStandbyPage(StandbyPage.WEATHER)
+                        StandbyPage.WEATHER -> setStandbyPage(StandbyPage.HOME)
+                        StandbyPage.HOME -> {}
+                    }
+                }
             }
         }
         val handled = super.dispatchTouchEvent(event)
@@ -802,20 +892,30 @@ class MainActivity : Activity() {
         val divider = View(context).apply { setBackgroundColor(0x26FFFFFF) }
         place(divider, SIDE_MENU_WIDTH - 1, 0, 1, 480)
 
-        // Top-left: weather icon (standby) / back button (dashboard) at identical coordinates.
+        // Top-left: weather icon (home/switchbot) / back button (weather) at identical coordinates.
         weatherBtn = WeatherIconView(context).apply {
             background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
-            contentDescription = "ダッシュボードを表示"
-            setOnClickListener { setDashboardVisible(true) }
+            contentDescription = "天気ダッシュボードを表示"
+            setOnClickListener { setStandbyPage(StandbyPage.WEATHER) }
         }
         place(weatherBtn, 14, 24, 54, 54)
 
         dashboardBackBtn = roundButton(R.drawable.ic_back, "待機画面に戻る") {
-            setDashboardVisible(false)
+            setStandbyPage(StandbyPage.HOME)
         }.apply {
             visibility = View.GONE
         }
         place(dashboardBackBtn, 14, 24, 54, 54)
+
+        // Second from top: SwitchBot room temperature/humidity page toggle.
+        switchBotBtn = roundButton(R.drawable.ic_thermometer, "部屋の温湿度を表示") {
+            if (standbyPage == StandbyPage.SWITCHBOT) {
+                setStandbyPage(StandbyPage.HOME)
+            } else {
+                setStandbyPage(StandbyPage.SWITCHBOT)
+            }
+        }
+        place(switchBotBtn, 14, 92, 54, 54)
 
         // Bottom-left (above settings): night-dim / brightness toggle.
         standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) {
@@ -860,25 +960,232 @@ class MainActivity : Activity() {
             return
         }
         if (SystemClock.uptimeMillis() >= nextAutoSwitchAt) {
-            setDashboardVisible(!dashboardVisible, manual = false)
+            val next = when (standbyPage) {
+                StandbyPage.HOME -> StandbyPage.WEATHER
+                StandbyPage.WEATHER -> if (switchBotConfigured) StandbyPage.SWITCHBOT else StandbyPage.HOME
+                StandbyPage.SWITCHBOT -> StandbyPage.HOME
+            }
+            setStandbyPage(next, manual = false)
             scheduleAutoSwitch()
         }
     }
 
-    private fun setDashboardVisible(show: Boolean, manual: Boolean = true) {
+    private fun updateSideMenuButtons() {
+        weatherBtn.visibility = if (standbyPage == StandbyPage.WEATHER) View.GONE else View.VISIBLE
+        dashboardBackBtn.visibility = if (standbyPage == StandbyPage.WEATHER) View.VISIBLE else View.GONE
+        val sbActive = standbyPage == StandbyPage.SWITCHBOT
+        switchBotBtn.background = if (sbActive) {
+            roundedBg(0x339AF4E3, 27f, mint, 2)
+        } else {
+            roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
+        }
+        switchBotBtn.icon(
+            if (sbActive) R.drawable.ic_back else R.drawable.ic_thermometer,
+            26,
+            if (sbActive) mint else Color.WHITE,
+        )
+        switchBotBtn.contentDescription = if (sbActive) "待機画面に戻る" else "部屋の温湿度を表示"
+    }
+
+    private fun setStandbyPage(page: StandbyPage, manual: Boolean = true) {
         if (manual) scheduleAutoSwitch()
-        dashboardVisible = show
-        weatherBtn.visibility = if (show) View.GONE else View.VISIBLE
-        dashboardBackBtn.visibility = if (show) View.VISIBLE else View.GONE
-        if (show) {
+        standbyPage = page
+        updateSideMenuButtons()
+        if (page != StandbyPage.HOME) {
             walk.stop()
+        }
+        if (page == StandbyPage.WEATHER) {
             if (!dashboardLoaded) {
                 dashboardLoaded = true
                 dashboardWebView.loadUrl("file:///android_asset/echo-clock.html")
             }
             dashboardContainer.visibility = View.VISIBLE
+            switchBotContainer.visibility = View.GONE
+        } else if (page == StandbyPage.SWITCHBOT) {
+            dashboardContainer.visibility = View.GONE
+            switchBotContainer.visibility = View.VISIBLE
+            renderSwitchBotSnapshot()
+            if (switchBotConfigured && switchBotSnapshot == null && !switchBotFetching) {
+                triggerSwitchBotManualRefresh()
+            }
         } else {
             dashboardContainer.visibility = View.GONE
+            switchBotContainer.visibility = View.GONE
+        }
+    }
+
+    private fun buildSwitchBotLayout() = FrameLayout(this).apply {
+        visibility = View.GONE
+        setBackgroundColor(0xFF0B1020.toInt())
+
+        val content = FrameLayout(context)
+        place(content, SIDE_MENU_WIDTH, 0, 960 - SIDE_MENU_WIDTH, 480)
+
+        // Header bar
+        val title = label("部屋の温湿度", 28, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(0xFFE8EDF9.toInt())
+        }
+        content.place(title, 24, 16, 360, 44)
+
+        switchBotUpdatedView = label("", 18).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setTextColor(0xFF9AA8C7.toInt())
+        }
+        content.place(switchBotUpdatedView, 400, 16, 330, 44)
+
+        switchBotRefreshBtn = label("更新", 18, true).apply {
+            background = roundedBg(0x18FFFFFF, 20f, 0x33FFFFFF, 1)
+            setTextColor(0xFFE8EDF9.toInt())
+            setOnClickListener { triggerSwitchBotManualRefresh() }
+        }
+        content.place(switchBotRefreshBtn, 744, 18, 108, 40)
+
+        val divider = View(context).apply { setBackgroundColor(0xFF2A3557.toInt()) }
+        content.place(divider, 24, 70, 830, 1)
+
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        switchBotGrid = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 18, 24, 20)
+        }
+        scroll.addView(switchBotGrid, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        content.place(scroll, 0, 72, 960 - SIDE_MENU_WIDTH, 408)
+
+        switchBotEmptyView = label("", 22).apply {
+            setTextColor(0xFF9AA8C7.toInt())
+            gravity = Gravity.CENTER
+            setPadding(40, 20, 40, 20)
+        }
+        content.place(switchBotEmptyView, 24, 96, 830, 340)
+    }
+
+    private fun renderSwitchBotSnapshot() {
+        if (!::switchBotGrid.isInitialized) return
+        switchBotGrid.removeAllViews()
+
+        if (!switchBotConfigured) {
+            switchBotUpdatedView.text = "未設定"
+            switchBotEmptyView.visibility = View.VISIBLE
+            switchBotEmptyView.text =
+                "SwitchBot API が未設定です。\nlocal.properties に switchbot.token と switchbot.secret を設定して再ビルドしてください。"
+            return
+        }
+
+        val snap = switchBotSnapshot
+        if (snap == null) {
+            switchBotUpdatedView.text = if (switchBotFetching) "取得中..." else ""
+            switchBotEmptyView.visibility = View.VISIBLE
+            switchBotEmptyView.text = "SwitchBot から各部屋の温湿度を取得しています..."
+            return
+        }
+
+        switchBotUpdatedView.text = buildString {
+            if (snap.updatedAt.isNotEmpty()) append("${snap.updatedAt} 更新")
+            if (!snap.error.isNullOrBlank()) {
+                if (isNotEmpty()) append("  ")
+                append("⚠ 通信エラー")
+            }
+        }
+
+        val rooms = snap.rooms
+        if (rooms.isEmpty()) {
+            switchBotEmptyView.visibility = View.VISIBLE
+            switchBotEmptyView.text = if (!snap.error.isNullOrBlank()) {
+                "データ取得に失敗しました\n${snap.error}"
+            } else {
+                "温湿度計デバイスが見つかりませんでした"
+            }
+            return
+        }
+
+        switchBotEmptyView.visibility = View.GONE
+        val cols = if (rooms.size <= 4) 2 else 3
+        val gap = 16
+        val rowCount = (rooms.size + cols - 1) / cols
+        val cardHeight = if (rowCount <= 2) 178 else 160
+
+        for (r in 0 until rowCount) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val rowLp = LinearLayout.LayoutParams(MATCH_PARENT, cardHeight).apply {
+                if (r > 0) topMargin = gap
+            }
+            for (c in 0 until cols) {
+                val idx = r * cols + c
+                val cellLp = LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply {
+                    if (c > 0) leftMargin = gap
+                }
+                if (idx < rooms.size) {
+                    row.addView(buildSwitchBotRoomCard(rooms[idx], compact = cols >= 3), cellLp)
+                } else {
+                    row.addView(View(this), cellLp)
+                }
+            }
+            switchBotGrid.addView(row, rowLp)
+        }
+    }
+
+    private fun buildSwitchBotRoomCard(room: SwitchBotRoomReading, compact: Boolean): LinearLayout {
+        val tempColor = when {
+            room.temperature == null -> 0xFF9AA8C7.toInt()
+            room.temperature >= 28.0 -> 0xFFFF949A.toInt()
+            room.temperature <= 16.0 -> 0xFF79B8FF.toInt()
+            else -> 0xFFF5C97D.toInt()
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(0xFF141D35.toInt(), 18f, 0xFF2A3557.toInt(), 1)
+            setPadding(20, 14, 20, 14)
+
+            val nameView = label(room.name, if (compact) 20 else 24, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(0xFFE8EDF9.toInt())
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            addView(nameView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+            val metricsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.BOTTOM
+            }
+            val tempText = room.temperature?.let { String.format(java.util.Locale.US, "%.1f°C", it) } ?: "--.-°C"
+            val tempView = label(tempText, if (compact) 38 else 48, true).apply {
+                gravity = Gravity.START or Gravity.BOTTOM
+                setTextColor(tempColor)
+                maxLines = 1
+            }
+            metricsRow.addView(tempView, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+            val humText = room.humidity?.let { "$it%" } ?: "--%"
+            val humView = label(humText, if (compact) 24 else 30, true).apply {
+                gravity = Gravity.END or Gravity.BOTTOM
+                setTextColor(mint)
+                maxLines = 1
+            }
+            metricsRow.addView(humView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(
+                metricsRow,
+                LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = 6 },
+            )
+
+            val subParts = mutableListOf<String>()
+            room.co2?.let { subParts += "CO2 ${it} ppm" }
+            room.battery?.let { subParts += "電池 ${it}%" }
+            if (subParts.isEmpty()) subParts += room.deviceType
+            val subWarn = (room.co2 != null && room.co2 >= 1000) || (room.battery != null && room.battery <= 20)
+            val subView = label(subParts.joinToString("   "), if (compact) 15 else 17).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(if (subWarn) 0xFFFF949A.toInt() else 0xFF9AA8C7.toInt())
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            addView(subView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 6 })
         }
     }
 
@@ -1542,12 +1849,13 @@ class MainActivity : Activity() {
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
         val showStandby = stage == ScreenStage.STANDBY && !showSuspended
-        if (!showStandby) dashboardVisible = false
+        if (!showStandby) standbyPage = StandbyPage.HOME
         dashboardContainer.visibility =
-            if (dashboardVisible && showStandby) View.VISIBLE else View.GONE
+            if (standbyPage == StandbyPage.WEATHER && showStandby) View.VISIBLE else View.GONE
+        switchBotContainer.visibility =
+            if (standbyPage == StandbyPage.SWITCHBOT && showStandby) View.VISIBLE else View.GONE
         sideMenuBar.visibility = if (showStandby) View.VISIBLE else View.GONE
-        weatherBtn.visibility = if (dashboardVisible) View.GONE else View.VISIBLE
-        dashboardBackBtn.visibility = if (dashboardVisible) View.VISIBLE else View.GONE
+        updateSideMenuButtons()
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (showStandby) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE

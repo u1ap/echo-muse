@@ -11,6 +11,8 @@ val localProps = Properties().apply {
 }
 val echoKeystorePath = localProps.getProperty("echo.keystoreFile", "").trim()
 val echoKeystoreFile = if (echoKeystorePath.isNotEmpty()) rootProject.file(echoKeystorePath) else null
+val switchBotToken = localProps.getProperty("switchbot.token", "").trim()
+val switchBotSecret = localProps.getProperty("switchbot.secret", "").trim()
 
 android {
     namespace = "jp.nuits.echomuse"
@@ -23,6 +25,8 @@ android {
         versionCode = 12
         versionName = "0.1.11-custom"
         buildConfigField("String", "MUSE_GADGET_SDK_VERSION", "\"$museGadgetSdkVersion\"")
+        buildConfigField("String", "SWITCHBOT_TOKEN", "\"$switchBotToken\"")
+        buildConfigField("String", "SWITCHBOT_SECRET", "\"$switchBotSecret\"")
         ndk {
             abiFilters += "armeabi-v7a"
         }
