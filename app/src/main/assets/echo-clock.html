@@ -122,7 +122,7 @@ var hw=Math.max.apply(null,his.map(function(v){return String(v).length;}));
 var lw=Math.max.apply(null,los.map(function(v){return String(v).length;}));
 function pad(v,w){return '<span class="num" style="width:'+w+'ch">'+v+'</span>';}
 for(var j=1;j<=6;j++){var dd=new Date(dy.time[j]);
-w+='<div class="d"><span>'+(dd.getMonth()+1)+'/'+dd.getDate()+'（'+YO[dd.getDay()]+'）　'
+w+='<div class="d"><span>'+pad(dd.getMonth()+1,2)+'/'+pad(dd.getDate(),2)+'（'+YO[dd.getDay()]+'）　'
 +(WCODE[dy.weather_code[j]]||'')+'</span><span>'+pad(his[j-1],hw)+'°C / '
 +pad(los[j-1],lw)+'°C　'+pad(dy.precipitation_probability_max[j],3)+'%</span></div>';}
 w+='</div>';}
