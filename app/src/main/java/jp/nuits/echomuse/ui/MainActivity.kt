@@ -904,12 +904,14 @@ class MainActivity : Activity() {
         dashboardBackBtn = roundButton(R.drawable.ic_back, "待機画面に戻る") {
             setStandbyPage(StandbyPage.HOME)
         }.apply {
+            background = roundedBg(0x339AF4E3, 27f, mint, 2)
+            icon(R.drawable.ic_back, 26, mint)
             visibility = View.GONE
         }
         place(dashboardBackBtn, 14, 24, 54, 54)
 
         // Second from top: SwitchBot room temperature/humidity page toggle.
-        switchBotBtn = roundButton(R.drawable.ic_thermometer, "部屋の温湿度を表示") {
+        switchBotBtn = roundButton(R.drawable.ic_home, "部屋の温湿度を表示") {
             if (standbyPage == StandbyPage.SWITCHBOT) {
                 setStandbyPage(StandbyPage.HOME)
             } else {
@@ -981,7 +983,7 @@ class MainActivity : Activity() {
             roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
         }
         switchBotBtn.icon(
-            if (sbActive) R.drawable.ic_back else R.drawable.ic_thermometer,
+            if (sbActive) R.drawable.ic_back else R.drawable.ic_home,
             26,
             if (sbActive) mint else Color.WHITE,
         )
