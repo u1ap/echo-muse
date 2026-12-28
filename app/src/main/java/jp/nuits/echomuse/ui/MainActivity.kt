@@ -284,7 +284,6 @@ class MainActivity : Activity() {
     private var nextAutoSwitchAt = 0L
 
     private lateinit var micState: TextView
-    private lateinit var talk: TextView
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
@@ -764,7 +763,7 @@ class MainActivity : Activity() {
             pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
             place(pinnedNoticeView, 8, 196, 394, 56)
         }
-        panel.place(clock, 100, 105, 404, 256)
+        panel.place(clock, 100, 135, 404, 256)
         clock.pivotY = 105f
         clock.pivotX = 172f
         val portrait = FrameLayout(context).apply {
@@ -795,12 +794,6 @@ class MainActivity : Activity() {
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        talk = label("", 25, true).apply {
-            setTextColor(ink)
-            maxLines = 1
-            setOnClickListener { standbyPrimaryCard.performClick() }
-        }
-        panel.place(talk, 104, 372, 396, 74)
         walk = StandbyMotion(panel)
     }
 
@@ -1596,21 +1589,6 @@ class MainActivity : Activity() {
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
-        talk.isEnabled = !blocked
-        val action = when (st.errorSeverity) {
-            ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
-            ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
-            else -> if (blocked) getString(R.string.standby_action_unmute_top) else getString(R.string.standby_action_tap_to_talk)
-        }
-        if (talk.text != action) {
-            talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
-            talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
-            talk.setTextColor(if (blocked) Color.WHITE else ink)
-            if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else talk.icon(R.drawable.ic_mic, 30, ink)
-        }
         if (micState.tag != muted) {
             micState.tag = muted
             micState.text = if (muted) getString(R.string.standby_mic_off) else ""
