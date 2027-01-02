@@ -24,4 +24,89 @@ class WakeCallGuardTest {
         assertTrue(gate.register(2, null, enabled = false))
         assertNull(gate.disable(2))
     }
+
+    @Test fun idleDetectorReleaseSkipsTransientChimesAndReleasesForCallAndTraining() {
+        assertFalse(
+            shouldReleaseIdleDetectors(
+                willFeed = true,
+                callActive = false,
+                trainingActive = false,
+                soundSuppressed = false,
+                inCooldown = false,
+                testOrCaptureConfigured = false,
+            ),
+        )
+        // Transient chime / sound suppression or active capture/live-test must keep sessions warm.
+        assertFalse(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = false,
+                soundSuppressed = true,
+                inCooldown = false,
+                testOrCaptureConfigured = false,
+            ),
+        )
+        assertFalse(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = true,
+                soundSuppressed = true,
+                inCooldown = false,
+                testOrCaptureConfigured = true,
+            ),
+        )
+        assertFalse(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = false,
+                soundSuppressed = false,
+                inCooldown = false,
+                testOrCaptureConfigured = true,
+            ),
+        )
+        assertFalse(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = false,
+                soundSuppressed = false,
+                inCooldown = true,
+                testOrCaptureConfigured = false,
+            ),
+        )
+        // Call, training, and idle disabled/settings states must release detectors even during chimes.
+        assertTrue(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = true,
+                trainingActive = false,
+                soundSuppressed = true,
+                inCooldown = false,
+                testOrCaptureConfigured = false,
+            ),
+        )
+        assertTrue(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = true,
+                soundSuppressed = true,
+                inCooldown = false,
+                testOrCaptureConfigured = false,
+            ),
+        )
+        assertTrue(
+            shouldReleaseIdleDetectors(
+                willFeed = false,
+                callActive = false,
+                trainingActive = false,
+                soundSuppressed = false,
+                inCooldown = false,
+                testOrCaptureConfigured = false,
+            ),
+        )
+    }
 }

@@ -12,7 +12,10 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven("https://jitpack.io") {
-            content { includeGroup("com.github.nuitsjp.muse-gadget-android") }
+            content {
+                includeGroup("com.github.nuitsjp.muse-gadget-android")
+                includeModule("com.github.nuitsjp", "echo-muse-custom-wake")
+            }
         }
     }
 }

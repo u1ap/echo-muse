@@ -51,13 +51,24 @@ class DeviceControlsTest {
         val guide = requireNotNull(description.guide)
         assertTrue(guide.toByteArray(Charsets.UTF_8).size in 1..4096)
         assertTrue(guide.contains("echomuse.health"))
+        assertTrue(guide.contains("app_version"))
         assertTrue(guide.contains("sdk_version"))
+        assertTrue(guide.contains("custom_wake_version"))
         assertTrue(guide.contains("sound.play"))
+        assertTrue(guide.contains("wakeword.status"))
+        assertTrue(guide.contains("wakeword.start_enrollment"))
+        assertTrue(guide.contains("wakeword.set_sensitivity"))
+        assertTrue(guide.contains("wakeword.rename"))
+        assertTrue(guide.contains("wakeword.select"))
+        assertTrue(guide.contains("wakeword.remove_member"))
 
         val names = dummyCommands().map { it.name }.toSet()
         assertEquals(
             setOf(
                 "chat.create", "chat.list", "chat.switch", "chat.current",
+                "wakeword.status", "wakeword.start_enrollment",
+                "wakeword.select", "wakeword.set_sensitivity", "wakeword.rename", "wakeword.remove_member",
+                "name.set",
                 "sound.play",
                 "echomuse.health",
                 "display.card",
@@ -92,6 +103,17 @@ class DeviceControlsTest {
             val failure = expectFailure { EchoMuseRuntime.executeDeviceCommand(name, JSONObject()) }
             assertEquals("unpaired", failure.code)
         }
+        for (name in listOf(
+            "wakeword.status",
+            "wakeword.start_enrollment",
+            "wakeword.select",
+            "wakeword.set_sensitivity",
+            "wakeword.rename",
+            "wakeword.remove_member",
+        )) {
+            val failure = expectFailure { EchoMuseRuntime.executeDeviceCommand(name, JSONObject()) }
+            assertEquals("unpaired", failure.code)
+        }
     }
 
     @Test fun rejectsInvalidInputsAndUnpairedChanges() {
@@ -118,10 +140,25 @@ class DeviceControlsTest {
     }
 
     @Test fun healthReportsValidSdkVersionTag() {
+        val tagPattern = Regex("^v(\\d+)\\.(\\d+)\\.(\\d+)$")
         val health = EchoMuseRuntime.executeDeviceCommand("echomuse.health", JSONObject())
+        val appVersion = health.getString("app_version")
         val sdkVersion = health.getString("sdk_version")
+        val customWakeVersion = health.getString("custom_wake_version")
+        assertEquals(BuildConfig.APP_VERSION, appVersion)
         assertEquals(BuildConfig.MUSE_GADGET_SDK_VERSION, sdkVersion)
-        assertTrue("Expected v-prefixed SemVer tag, got $sdkVersion", Regex("^v\\d+\\.\\d+\\.\\d+$").matches(sdkVersion))
+        assertEquals(BuildConfig.CUSTOM_WAKE_VERSION, customWakeVersion)
+        for ((field, value) in listOf(
+            "app_version" to appVersion,
+            "sdk_version" to sdkVersion,
+            "custom_wake_version" to customWakeVersion,
+        )) {
+            assertTrue("Expected v-prefixed SemVer tag for $field, got $value", tagPattern.matches(value))
+        }
+        val appMatch = requireNotNull(tagPattern.matchEntire(appVersion))
+        val (major, minor, patch) = appMatch.groupValues.drop(1).map(String::toInt)
+        assertEquals("$major.$minor.$patch", BuildConfig.VERSION_NAME)
+        assertEquals(major * 10_000 + minor * 100 + patch, BuildConfig.VERSION_CODE)
         assertTrue(health.has("uptime_seconds"))
         assertTrue(health.has("jvm_used_mb"))
         assertTrue(health.has("wake_word_enabled"))
@@ -240,6 +277,180 @@ class DeviceControlsTest {
         } finally {
             EchoMuseRuntime.closeSoundPlayer()
             EchoMuseRuntime.soundPlayerFactory = ::AndroidSoundPlayer
+        }
+    }
+
+    @Test fun callInputDrainsAndSilencesMicDuringSoundPlaybackAndEchoTail() {
+        val buffer = jp.nuits.muse.wakeword.PreRollFrameBuffer()
+        buffer.startCapture(includePreRoll = false)
+        var muted = true
+        val input = CallInput(buffer, muteInput = { muted }, active = { true })
+
+        buffer.pushFrame(byteArrayOf(12, 34, 56, 78), nowElapsedMs = 100L)
+        val silenced = runBlocking { requireNotNull(input.nextFrame()) }
+        assertEquals(4, silenced.size)
+        assertTrue(silenced.all { it == 0.toByte() })
+
+        val fakePlayer = object : jp.nuits.muse.audio.SoundPlayer {
+            var current = jp.nuits.muse.audio.SoundPlayer.State.BUSY
+            override val state get() = current
+            override val interruptions = 0L
+            override suspend fun play(mp3: ByteArray, limitMs: Int, beforeStart: () -> Unit) = 0
+        }
+        assertTrue(EchoMuseRuntime.shouldMuteCallMicForSound(nowElapsedMs = 1_000L, player = fakePlayer))
+        fakePlayer.current = jp.nuits.muse.audio.SoundPlayer.State.IDLE
+        assertTrue(EchoMuseRuntime.shouldMuteCallMicForSound(nowElapsedMs = 1_219L, player = fakePlayer))
+        assertFalse(EchoMuseRuntime.shouldMuteCallMicForSound(nowElapsedMs = 1_220L, player = fakePlayer))
+
+        muted = false
+        buffer.pushFrame(byteArrayOf(12, 34, 56, 78), nowElapsedMs = 200L)
+        val live = runBlocking { requireNotNull(input.nextFrame()) }
+        assertTrue(live.contentEquals(byteArrayOf(12, 34, 56, 78)))
+        EchoMuseRuntime.closeSoundPlayer(clearEchoTail = true)
+    }
+
+    @Test fun callInputForwardsDeviceAndBacklogInputLatencyAndPerFrameAutoGainScale() {
+        val buffer = jp.nuits.muse.wakeword.PreRollFrameBuffer()
+        buffer.startCapture(includePreRoll = false)
+        var hwLatency = 120L
+        val input = CallInput(
+            buffer = buffer,
+            deviceLatencyMs = { hwLatency },
+            active = { true },
+        )
+        assertEquals(120L, input.inputLatencyMs)
+        assertEquals(1.0, input.autoGainScale, 0.0)
+        // Two 40ms ambient frames queued at ~4.06x gain, followed by a sudden loud frame at 1.0x gain:
+        // polling must replay each frame's own capture-time autoGainScale rather than the latest live gain.
+        buffer.pushFrame(ByteArray(1920), nowElapsedMs = 10L, autoGainScale = 4.066)
+        buffer.pushFrame(ByteArray(1920), nowElapsedMs = 50L, autoGainScale = 4.064)
+        buffer.pushFrame(ByteArray(1920), nowElapsedMs = 90L, autoGainScale = 1.0)
+        assertEquals(240L, input.inputLatencyMs)
+        runBlocking { input.nextFrame() }
+        assertEquals(4.066, input.autoGainScale, 0.0)
+        assertEquals(200L, input.inputLatencyMs)
+        runBlocking { input.nextFrame() }
+        assertEquals(4.064, input.autoGainScale, 0.0)
+        assertEquals(160L, input.inputLatencyMs)
+        runBlocking { input.nextFrame() }
+        assertEquals(1.0, input.autoGainScale, 0.0)
+        hwLatency = 9_999L
+        assertEquals(2_000L, input.inputLatencyMs)
+    }
+
+    @Test fun wakeDetectorResetsWhenResumingAfterDetectionPause() {
+        // Initial start -> cold reset
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = false, willFeed = true, detectorGeneration = -1L, currentGeneration = 0L, previousRequest = null, currentRequest = null),
+        )
+        // Continuous detection without generation change -> do not reset
+        assertEquals(
+            WakeResetAction.NONE,
+            wakeDetectorResetAction(wasFeeding = true, willFeed = true, detectorGeneration = 0L, currentGeneration = 0L, previousRequest = null, currentRequest = null),
+        )
+        // Entering pause or idle sensitivity tuning screen -> inference stops, no reset while idle
+        assertEquals(
+            WakeResetAction.NONE,
+            wakeDetectorResetAction(wasFeeding = true, willFeed = false, detectorGeneration = 0L, currentGeneration = 1L, previousRequest = null, currentRequest = null, wasTuning = false, isTuning = true),
+        )
+        // Resuming from pause with the same generation -> must cold-reset stale stream
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = false, willFeed = true, detectorGeneration = 0L, currentGeneration = 0L, previousRequest = null, currentRequest = null),
+        )
+        // Starting or retrying a sensitivity test performs a single COLD reset
+        val req1 = WakeTest(22)
+        val req2 = WakeTest(35)
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = false, willFeed = true, detectorGeneration = 0L, currentGeneration = 0L, previousRequest = null, currentRequest = req1, wasTuning = true, isTuning = true),
+        )
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = true, willFeed = true, detectorGeneration = 0L, currentGeneration = 0L, previousRequest = req1, currentRequest = req2, wasTuning = true, isTuning = true),
+        )
+        // Exiting tuning mid-test or after idle tuning -> COLD reset clears model state before standby monitoring resumes
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = true, willFeed = true, detectorGeneration = 0L, currentGeneration = 1L, previousRequest = req1, currentRequest = null, wasTuning = true, isTuning = false),
+        )
+        assertEquals(
+            WakeResetAction.COLD,
+            wakeDetectorResetAction(wasFeeding = false, willFeed = true, detectorGeneration = 0L, currentGeneration = 1L, previousRequest = null, currentRequest = null, wasTuning = true, isTuning = false),
+        )
+        // Generation bump during continuous standby -> warm window reset keeps ambient estimate
+        assertEquals(
+            WakeResetAction.WARM_WINDOW,
+            wakeDetectorResetAction(wasFeeding = true, willFeed = true, detectorGeneration = 0L, currentGeneration = 1L, previousRequest = null, currentRequest = null),
+        )
+    }
+
+    @Test fun wakeTriggeredCallsUseShorterInitialSilenceTimeoutThanManualCalls() {
+        assertEquals(5_000L, EchoMuseRuntime.callSilenceConfigFor(wakeGeneration = 1L).initialTimeoutMs)
+        assertEquals(7_000L, EchoMuseRuntime.callSilenceConfigFor(wakeGeneration = null).initialTimeoutMs)
+    }
+
+    @Test fun wakeCommandControllerRoutesEnrollmentRenameAndRetrainOnRemove() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        val file = java.io.File(dir, "wake.json")
+        val engine = jp.nuits.echomuse.customwake.WakeEngine(
+            store = jp.nuits.echomuse.customwake.WakeStore(file),
+            assetLoader = { ByteArray(1) },
+        )
+        val enrollments = mutableListOf<WakeEnrollmentRequest>()
+        val retrained = mutableListOf<Int>()
+        var allCleared = 0
+        val ctrl = WakeCommandController(
+            engineProvider = { engine },
+            standardWakeLabel = { "Hey Muse" },
+            defaultMemberLabel = { "Member $it" },
+            onEnrollmentRequested = { enrollments += it },
+            onMemberRemovedRetrain = { retrained += it },
+            onAllMembersRemoved = { allCleared++ },
+        )
+        try {
+            // 1. Voice-initiated enrollment handoff
+            val ack = ctrl.execute(
+                "wakeword.start_enrollment",
+                JSONObject().put("mode", "new").put("member_name", "パパ"),
+            )
+            assertTrue(ack.getBoolean("ok"))
+            assertEquals(1, enrollments.size)
+            assertEquals(WakeEnrollmentMode.NEW, enrollments.single().mode)
+            assertEquals("パパ", enrollments.single().memberName)
+
+            // 2. Commit 2 speakers -> rename -> remove_member triggers background retrain
+            var d1 = jp.nuits.echomuse.customwake.SpeakerDraft(alias = "パパ")
+            var d2 = jp.nuits.echomuse.customwake.SpeakerDraft(alias = "")
+            repeat(5) { i ->
+                d1 = d1.appendUtterance(jp.nuits.echomuse.customwake.EnrolledUtterance("p$i"))
+                d2 = d2.appendUtterance(jp.nuits.echomuse.customwake.EnrolledUtterance("m$i"))
+            }
+            val p = engine.commitNewProfile("カスタム", d1, newHouseholdSounds = listOf("h1", "h2", "h3"))
+            engine.commitAddedSpeaker(p.number, d2)
+
+            val renamed = ctrl.execute(
+                "wakeword.rename",
+                JSONObject().put("wake_name", "カスタム").put("member_name", "パパ").put("new_member_name", "お父さん"),
+            )
+            assertEquals("お父さん", renamed.getJSONObject("custom").getJSONArray("members").getJSONObject(0).getString("name"))
+
+            // Removing by default member label ("Member 2") also works
+            val removed = ctrl.execute("wakeword.remove_member", JSONObject().put("member_name", "Member 2"))
+            assertTrue(removed.getBoolean("retraining"))
+            assertEquals(listOf(p.number), retrained)
+            assertEquals(1, removed.getJSONObject("custom").getJSONArray("members").length())
+            assertEquals(0, allCleared)
+
+            val lastRemoved = ctrl.execute("wakeword.remove_member", JSONObject().put("member_name", "お父さん"))
+            assertFalse(lastRemoved.getBoolean("retraining"))
+            assertTrue(lastRemoved.isNull("custom"))
+            assertEquals(1, allCleared)
+        } finally {
+            engine.close()
+            file.delete()
+            dir.delete()
         }
     }
 }

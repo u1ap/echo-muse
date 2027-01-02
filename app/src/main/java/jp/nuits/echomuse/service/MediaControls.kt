@@ -26,11 +26,23 @@ internal object MediaControls {
         context.getSystemService(NotificationManager::class.java)
             ?.isNotificationListenerAccessGranted(ComponentName(context, MediaAccessService::class.java)) == true
 
+    internal fun <T> selectSession(sessions: List<T>, isPlaying: (T) -> Boolean): T? =
+        sessions.firstOrNull(isPlaying) ?: sessions.firstOrNull()
+
+    internal fun supportedActionMask(name: String): Long? = when (name) {
+        "media.play" -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
+        "media.pause" -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+        "media.next" -> PlaybackState.ACTION_SKIP_TO_NEXT
+        "media.previous" -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        else -> null
+    }
+
     fun execute(context: Context, name: String): JSONObject {
         val manager = context.getSystemService(MediaSessionManager::class.java)
             ?: throw CommandFailure("unavailable", "media service unavailable")
         val controller = try {
-            manager.getActiveSessions(ComponentName(context, MediaAccessService::class.java)).firstOrNull()
+            val sessions = manager.getActiveSessions(ComponentName(context, MediaAccessService::class.java))
+            selectSession(sessions) { it.playbackState?.state == PlaybackState.STATE_PLAYING }
         } catch (_: SecurityException) {
             throw CommandFailure(CommandPermissions.REQUIRED, "Allow notification access for Echo Muse in Android Settings")
         } ?: throw CommandFailure("no_active_media_session", "no active media session")
@@ -54,20 +66,15 @@ internal object MediaControls {
         if ((name == "media.play" && state.state == PlaybackState.STATE_PLAYING) ||
             (name == "media.pause" && state.state == PlaybackState.STATE_PAUSED)
         ) return payload.put("result", "already in requested state")
-        val action = when (name) {
-            "media.play" -> PlaybackState.ACTION_PLAY
-            "media.pause" -> PlaybackState.ACTION_PAUSE
-            "media.next" -> PlaybackState.ACTION_SKIP_TO_NEXT
-            "media.previous" -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
-            else -> throw CommandFailure("unsupported", "unknown media command")
-        }
-        if (state.actions and action == 0L) throw CommandFailure("unsupported", "player does not support $name")
+        val actionMask = supportedActionMask(name)
+            ?: throw CommandFailure("unsupported", "unknown media command")
+        if (state.actions and actionMask == 0L) throw CommandFailure("unsupported", "player does not support $name")
         val controls = controller.transportControls
-        when (action) {
-            PlaybackState.ACTION_PLAY -> controls.play()
-            PlaybackState.ACTION_PAUSE -> controls.pause()
-            PlaybackState.ACTION_SKIP_TO_NEXT -> controls.skipToNext()
-            PlaybackState.ACTION_SKIP_TO_PREVIOUS -> controls.skipToPrevious()
+        when (name) {
+            "media.play" -> controls.play()
+            "media.pause" -> controls.pause()
+            "media.next" -> controls.skipToNext()
+            "media.previous" -> controls.skipToPrevious()
         }
         return payload.put("result", "sent")
     }

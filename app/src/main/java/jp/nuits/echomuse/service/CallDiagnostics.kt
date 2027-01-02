@@ -8,10 +8,12 @@ internal object CallDiagnostics {
     private val operations = setOf(
         "control", "call", "device.guide", "audio.set_volume",
         "chat.list", "chat.current", "chat.switch", "chat.create", "unknown",
+        CallChat.OPERATION, ChatUserLines.OPERATION, ChatReplyLines.OPERATION,
     )
     private val events = setOf(
         "registered", "wake", "manual", "voice_ready", "video_ready", "no_speech", "idle_timeout",
         "user_hangup", "back_button", "remote_stop", "remote_end", "overall_timeout", "input_overflow",
+        "completed", "no_text", "updated",
         "received", "started", "dropped", "ok", "failed", "timeout", "cancelled", "invalid_params",
         "unsupported", "busy", "unpaired", "disconnected", "invalid_chats", "invalid_name", "unknown_chat",
         "duplicate_chat", "confirmation_required", "create_unconfirmed", "vm_changed", "storage_error",

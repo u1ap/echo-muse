@@ -1,14 +1,14 @@
 # Third-Party Notices
 
 `echo-muse` is licensed under the [MIT License](LICENSE).
-`echo-muse` links third-party open-source components via Gradle (including [`nuitsjp/muse-gadget-android`](https://github.com/nuitsjp/muse-gadget-android) AARs that bundle `arm64-v8a` and `armeabi-v7a` native binaries `libmuse_opus.so` and `libmuse_wakeword.so`) governed by the licenses below.
+`echo-muse` links third-party open-source components via Gradle (including [`nuitsjp/muse-gadget-android`](https://github.com/nuitsjp/muse-gadget-android) AARs that bundle `arm64-v8a` and `armeabi-v7a` native binaries `libmuse_opus.so` and `libmuse_wakeword.so`, and [`nuitsjp/echo-muse-custom-wake`](https://github.com/nuitsjp/echo-muse-custom-wake) which bundles `libcustom_wake_trainer.so`, `silero_vad_16k_op15.onnx`, and `negatives.bin`) governed by the licenses below.
 
 ---
 
 ## 1. `nuitsjp/muse-gadget-android`
 
 - **Repository**: <https://github.com/nuitsjp/muse-gadget-android> (`com.github.nuitsjp.muse-gadget-android:media-rtc`, `wakeword`, and transitive `core`)
-- **Used for**: Muse Gadget BLE pairing, Noise XX / Device API / Link protocol, Realtime voice & RTC video call, `sound.play` playback, `libmuse_opus.so`, and `libmuse_wakeword.so` (`arm64-v8a` and `armeabi-v7a`)
+- **Used for**: Muse Gadget BLE pairing, Noise XX / Device API / Link protocol, Realtime voice & RTC video call, `sound.play` playback, `libmuse_opus.so`, and `libmuse_wakeword.so` (`arm64-v8a` and `armeabi-v7a`, bundling the Japanese and English `hey_muse_ja_en.pte` wake-word model and its training data credits in `assets/muse-gadget-android/wakeword/ATTRIBUTION.md`)
 - **License**: MIT License
 
 ---
@@ -17,7 +17,7 @@
 
 - **Repository**: <https://github.com/meta/muse-gadget-sdk>
 - **Used in** (via `com.github.nuitsjp.muse-gadget-android`):
-  - `libmuse_wakeword.so` (`muse_wakeword` C/C++ runner, resampler, and embedded `hey_muse.pte` wake-word model)
+  - `libmuse_wakeword.so` (`muse_wakeword` C/C++ runner and resampler)
   - Protocol interoperability implementation in `muse-gadget-android` (`core` and `media-rtc`)
 - **License**: Apache License 2.0
 
@@ -152,9 +152,26 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 6. Runtime Maven Dependencies (Fetched via Gradle)
+## 6. `nuitsjp/echo-muse-custom-wake`
+
+- **Repository**: <https://github.com/nuitsjp/echo-muse-custom-wake> (`com.github.nuitsjp:echo-muse-custom-wake`)
+- **Used for**: Headless on-device custom wake-word engine (feature extraction, waveform augmentation, C++17 ARM NEON ensemble trainer `libcustom_wake_trainer.so` for `armeabi-v7a` and `arm64-v8a`, streaming inference with lazy Silero VAD speech-presence verification, `negatives.bin` quantized background/typing/impact embeddings, and draft-safe profile store)
+- **License**: MIT License (bundled `silero_vad_16k_op15.onnx` and quantized embeddings in `negatives.bin` are governed by the MIT, CC BY 4.0, and CC0 1.0 notices listed in section 8 and `assets/echo-muse-custom-wake/THIRD_PARTY_NOTICES.md`)
+
+---
+
+## 7. Runtime Maven Dependencies (Fetched via Gradle)
 
 - **Kotlin Coroutines** (`org.jetbrains.kotlinx:kotlinx-coroutines-*`) — Apache License 2.0
-- **Gson** (`com.google.code.gson:gson`, transitive via `muse-gadget-android:core`) — Apache License 2.0
+- **Gson** (`com.google.code.gson:gson`) — Apache License 2.0
 - **OkHttp** (`com.squareup.okhttp3:okhttp`, transitive via `muse-gadget-android:core`) — Apache License 2.0
 - **Bouncy Castle Provider** (`org.bouncycastle:bcprov-jdk18on`, transitive via `muse-gadget-android:core`) — MIT License
+- **ONNX Runtime Android 1.24.3** (`com.microsoft.onnxruntime:onnxruntime-android`, transitive via `echo-muse-custom-wake`), Copyright (c) Microsoft Corporation — [MIT License](https://github.com/microsoft/onnxruntime/blob/v1.24.3/LICENSE) and [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.24.3/ThirdPartyNotices.txt)
+
+---
+
+## 8. Custom wake word assets
+
+- **openWakeWord v0.5.1**, David Scripka and contributors — [release assets](https://github.com/dscripka/openWakeWord/releases/tag/v0.5.1). The app build (`:app:prepareWakeAssets`) fetches `melspectrogram.onnx` and `embedding_model.onnx` unchanged, verifies their SHA-256 digests, and bundles them into the app APK for offline feature extraction (they are not bundled in the `echo-muse-custom-wake` library AAR). The [upstream license section](https://github.com/dscripka/openWakeWord#license) lists [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) for pretrained models. The [specific terms for these two files](https://github.com/dscripka/openWakeWord/issues/348) are under discussion. Do not assume commercial redistribution rights. The classifier is trained locally on the device from the user's examples.
+- **Silero VAD (`v6.3` — `silero_vad_16k_op15.onnx`)**, Copyright (c) 2020-present Silero Team — [MIT License](https://github.com/snakers4/silero-vad/blob/v6.3/LICENSE) (<https://github.com/snakers4/silero-vad>). Bundled in `com.github.nuitsjp:echo-muse-custom-wake` (`assets/wake/silero_vad_16k_op15.onnx`) for offline 16 kHz speech-presence verification.
+- **Google FLEURS (`ja_jp` and `en_us` dev subsets)**, Copyright Google LLC — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (<https://huggingface.co/datasets/google/fleurs>); **DEMAND: a database of multichannel acoustic noise in diverse environments (`DLIVING`, `DKITCHEN`, and `OOFFICE` 16 kHz subsets)**, Joachim Thiemann, Nobutaka Ito, and Emmanuel Vincent — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (<https://zenodo.org/records/1227121>); **Mechvibes Built-in Sound Packs** ("Keyboard sounds from Mechvibes (https://mechvibes.com)", Copyright (c) Hải Nguyễn — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://github.com/hainguyents13/mechvibes/tree/main/soundpacks>); **Keystroke-Datasets** (Copyright (c) 2023 Josh — [MIT License](https://github.com/JBFH-Dev/Keystroke-Datasets/blob/main/LICENSE), <https://github.com/JBFH-Dev/Keystroke-Datasets>); **Wikimedia Commons CC BY 4.0 Audio** (`WWS MacintoshSE30typing.ogg` by Work With Sounds / Torsten Nilsson and `Clicking` / `Hollow log knocking` / `Open drawer` / `Close door` by Gravity Sound — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); and **CC0 1.0 / Public Domain** typing, click, and tabletop-impact recordings (see `assets/echo-muse-custom-wake/THIRD_PARTY_NOTICES.md` for full attributions). `com.github.nuitsjp:echo-muse-custom-wake` bundles `assets/wake/negatives.bin`, containing quantized 96-dimensional embeddings derived from these sources combined with synthetic room noise features for local on-device negative training and validation. No original audio waveforms are included.

@@ -65,4 +65,47 @@ class CallRoutingTest {
             runtime.attachStoreForTest(null, initialState = EchoMuseUiState())
         }
     }
+
+    @Test fun wakeTuningCanOpenWhenListeningIsDisabledOnlyWhenExplicitlyAllowed() {
+        val runtime = EchoMuseRuntime
+        runtime.attachStoreForTest(
+            null,
+            initialState = EchoMuseUiState(
+                hasSdkToken = true,
+                isPaired = true,
+                wakeWordEnabled = false,
+            ),
+        )
+        try {
+            assertFalse(runtime.beginWakeTuning())
+            assertTrue(runtime.beginWakeTuning(allowWhenDisabled = true))
+            assertTrue(runtime.state.value.wakeTuning)
+            runtime.endWakeTuning()
+            assertFalse(runtime.state.value.wakeTuning)
+        } finally {
+            runtime.attachStoreForTest(null, initialState = EchoMuseUiState())
+        }
+    }
+
+    @Test fun explicitHangupClearsPendingWakeEnrollmentWhileHandoffKeepsIt() {
+        val runtime = EchoMuseRuntime
+        val req = WakeEnrollmentRequest(id = 7L, mode = WakeEnrollmentMode.ADD_MEMBER, memberName = "パパ")
+        try {
+            runtime.attachStoreForTest(
+                null,
+                initialState = EchoMuseUiState(callPhase = CallPhase.SPEAKING, pendingWakeEnrollment = req),
+            )
+            runtime.hangupCall("enrollment_handoff")
+            assertEquals(req, runtime.state.value.pendingWakeEnrollment)
+
+            runtime.attachStoreForTest(
+                null,
+                initialState = EchoMuseUiState(callPhase = CallPhase.SPEAKING, pendingWakeEnrollment = req),
+            )
+            runtime.hangupCall("user_hangup")
+            assertNull(runtime.state.value.pendingWakeEnrollment)
+        } finally {
+            runtime.attachStoreForTest(null, initialState = EchoMuseUiState())
+        }
+    }
 }

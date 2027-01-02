@@ -11,25 +11,69 @@ data class WakeTest(
     val peakMean: Float = 0f,
     val means: List<Float> = emptyList(),
     val failed: Boolean = false,
+    val startedAtElapsedMs: Long = 0L,
+    val kind: Kind = Kind.STANDARD,
 ) {
+    enum class Kind { STANDARD, CALL, OTHER }
+
+    val passed get() = !running && !failed && detected == (kind != Kind.OTHER)
+
     companion object {
         const val LOW = 26
         const val DEFAULT = 22
         const val HIGH = 13
         const val MIN_THRESHOLD = 10
-        const val MAX_THRESHOLD = LOW
+        const val MAX_THRESHOLD = 50
     }
+}
+
+internal enum class SettleStep {
+    /** Not fed: the frame may contain the tap that started the test. */
+    SETTLING,
+    /** Room sound that readies the detector; its scores are dropped. */
+    PREPARING,
+    /** Last preparing frame: reset the score window so the three seconds start with the next frame. */
+    PREPARED,
+    READY,
 }
 
 /** Audio-thread only. Keep one maximum per 40 ms frame, never the microphone PCM. */
 internal class WakeMeasurement(val request: WakeTest) {
+    companion object {
+        /** Post-tap settle window to ignore the finger-tap thud on screen. */
+        const val TAP_SETTLE_MS = 200L
+        /**
+         * 600 ms of room sound between the cold reset and "say Hey Muse". A cold detector misses
+         * calls that standby hears; without this the test would understate the threshold.
+         */
+        const val PREPARE_FRAMES = 15
+        /** Custom wake models need 760 ms (20 x 40 ms = 800 ms) to warm up the 76-frame mel buffer. */
+        const val CUSTOM_PREPARE_FRAMES = 20
+        const val FRAME_MS = RealtimeVoiceCall.FRAME_MS
+    }
+
     private val means = mutableListOf<Float>()
     private var detected = false
+    private var preparedFrames = 0
+    private val prepareTarget = if (request.kind == WakeTest.Kind.STANDARD) PREPARE_FRAMES else CUSTOM_PREPARE_FRAMES
+    private val durationMs = if (request.kind == WakeTest.Kind.STANDARD) 3000 else 38 * 80
+
+    /**
+     * [captureEndElapsedMs] is when the frame was recorded, not when it was read, so a late
+     * reader cannot mistake the tap for new audio. Null (unknown) keeps settling.
+     */
+    fun step(captureEndElapsedMs: Long?, frameDurationMs: Long = FRAME_MS): SettleStep {
+        if (preparedFrames == 0 && (captureEndElapsedMs == null ||
+                captureEndElapsedMs - frameDurationMs < request.startedAtElapsedMs + TAP_SETTLE_MS)
+        ) return SettleStep.SETTLING
+        if (preparedFrames == prepareTarget) return SettleStep.READY
+        return if (++preparedFrames == prepareTarget) SettleStep.PREPARED else SettleStep.PREPARING
+    }
 
     fun append(mean: Float, woke: Boolean): Boolean {
         means.add(mean)
         detected = detected || woke
-        return means.size * RealtimeVoiceCall.FRAME_SAMPLES >= 3 * RealtimeVoiceCall.SAMPLE_RATE
+        return means.size * RealtimeVoiceCall.FRAME_SAMPLES >= durationMs * RealtimeVoiceCall.SAMPLE_RATE / 1000
     }
 
     fun result(peakScore: Float) = request.copy(
@@ -38,5 +82,28 @@ internal class WakeMeasurement(val request: WakeTest) {
     )
 }
 
+/** Results from one model and one threshold. Retesting replaces only that side. */
+internal class FamilyChecks(val threshold: Int) {
+    var call: WakeTest? = null
+        private set
+    var other: WakeTest? = null
+        private set
+    val passed get() = call?.passed == true && other?.passed == true
+
+    fun record(test: WakeTest?) {
+        if (test == null || test.running || test.threshold != threshold) return
+        when (test.kind) {
+            WakeTest.Kind.CALL -> call = test
+            WakeTest.Kind.OTHER -> other = test
+            WakeTest.Kind.STANDARD -> Unit
+        }
+    }
+}
+
+internal fun EchoMuseUiState.markWakeTestReady(request: WakeTest): EchoMuseUiState =
+    if (wakeTuning && wakeTest === request) copy(wakeTestSettling = false) else this
+
 internal fun EchoMuseUiState.finishWakeTest(request: WakeTest, result: WakeTest): EchoMuseUiState =
-    if (wakeTuning && wakeTest === request) copy(wakeTest = result) else this
+    if (wakeTuning && wakeTest === request) {
+        copy(wakeTest = result, wakeTestSettling = false)
+    } else this
